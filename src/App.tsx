@@ -137,7 +137,9 @@ export default function App() {
     void recentFiles().then(setRecent);
   }, []);
 
+  const stopTts = tts.stop;
   const onFile = useCallback(async (file: File) => {
+    stopTts(); // kill the previous document's audio + queue before switching
     setFileError(null);
     setScanned(false);
     setExtracting(true);
@@ -165,7 +167,7 @@ export default function App() {
     } finally {
       setExtracting(false);
     }
-  }, []);
+  }, [stopTts]);
 
   // Persist resume position as the active sentence advances (debounced).
   useEffect(() => {

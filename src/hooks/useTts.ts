@@ -350,6 +350,40 @@ export function useTts() {
     [phase],
   );
 
+  /**
+   * Hard stop: cancel generation, silence both elements, drop the whole blob
+   * queue. Called when a new document replaces the current one so the old
+   * book can't keep talking (or resume) over the new text.
+   */
+  const stop = useCallback(() => {
+    jobRef.current++; // orphan any chunks still in flight from the old job
+    send({ type: "cancel" });
+    const st = iRef.current;
+    if (st) {
+      st.els.forEach((el) => {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      });
+      st.urls.forEach((u) => u && URL.revokeObjectURL(u));
+      st.urls = [];
+      st.durations = [];
+      st.count = 0;
+      st.segments = [];
+      st.schedule = [];
+      st.stepPtr = -1;
+      st.playingIndex = -1;
+      st.waitingFor = null;
+      st.active = 0;
+    }
+    setDurations([]);
+    setIsPlaying(false);
+    setBuffering(false);
+    setGenerating(false);
+    setCurrentSentence(-1);
+    setCurrentTime(0);
+  }, []);
+
   const play = useCallback(() => {
     const st = iRef.current;
     if (!st) return;
@@ -504,6 +538,7 @@ export function useTts() {
     speak,
     exportAudio,
     cancelExport,
+    stop,
     play,
     pause,
     toggle,
