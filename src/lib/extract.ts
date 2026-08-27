@@ -27,6 +27,8 @@ export type ExtractResult = {
   text: string; // flattened, for word count / preview / scanned check
   kind: "pdf" | "markdown" | "text" | "docx" | "pptx" | "epub";
   likelyScanned?: boolean;
+  /** Human-readable warnings about content that could not be extracted. */
+  notices?: string[];
 };
 
 export const ACCEPT = ".pdf,.md,.markdown,.txt,.docx,.pptx,.epub";
@@ -42,6 +44,19 @@ export async function extractFile(file: File): Promise<ExtractResult> {
     return { blocks, text: flatten(blocks), kind: "markdown" };
   }
   const blocks = plainBlocks(cleanText(await file.text()));
+  return { blocks, text: flatten(blocks), kind: "text" };
+}
+
+// Lines that strongly suggest markdown: headings, fences, lists, quotes.
+const MD_HINT_RE = /^(#{1,6}\s|```|[-*+]\s\S|\d+\.\s\S|>\s)/m;
+
+/** Pasted (or otherwise raw) text: parse as markdown when it looks like it. */
+export async function extractText(raw: string): Promise<ExtractResult> {
+  if (MD_HINT_RE.test(raw)) {
+    const blocks = await markdownBlocks(raw);
+    return { blocks, text: flatten(blocks), kind: "markdown" };
+  }
+  const blocks = plainBlocks(cleanText(raw));
   return { blocks, text: flatten(blocks), kind: "text" };
 }
 
@@ -64,18 +79,27 @@ async function extractPptx(file: File): Promise<ExtractResult> {
     .sort((a, b) => slideNum(a) - slideNum(b));
   const parser = new DOMParser();
   const blocks: Block[] = [];
+  let failedSlides = 0;
   for (let i = 0; i < slideNames.length; i++) {
-    const xml = await zip.file(slideNames[i])!.async("string");
-    const doc = parser.parseFromString(xml, "application/xml");
-    const runs = Array.from(doc.getElementsByTagName("a:t"))
-      .map((n) => n.textContent ?? "")
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
     blocks.push({ kind: "heading", text: `Slide ${i + 1}` });
-    if (runs) blocks.push({ kind: "text", text: runs });
+    try {
+      const xml = await zip.file(slideNames[i])!.async("string");
+      const doc = parser.parseFromString(xml, "application/xml");
+      const runs = Array.from(doc.getElementsByTagName("a:t"))
+        .map((n) => n.textContent ?? "")
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (runs) blocks.push({ kind: "text", text: runs });
+    } catch {
+      failedSlides++; // keep the deck readable even if one slide's XML is bad
+    }
   }
-  return { blocks, text: flatten(blocks), kind: "pptx" };
+  const notices =
+    failedSlides > 0
+      ? [`${failedSlides} slide${failedSlides === 1 ? "" : "s"} could not be parsed and ${failedSlides === 1 ? "was" : "were"} skipped.`]
+      : [];
+  return { blocks, text: flatten(blocks), kind: "pptx", notices };
 }
 
 function slideNum(name: string): number {
@@ -89,6 +113,7 @@ async function extractEpub(file: File): Promise<ExtractResult> {
   const book = mod.default(await file.arrayBuffer());
   await book.ready;
   const blocks: Block[] = [];
+  let skipped = 0;
   for (const item of book.spine.spineItems) {
     try {
       const doc: Document = await item.load(book.load.bind(book));
@@ -98,12 +123,16 @@ async function extractEpub(file: File): Promise<ExtractResult> {
         blocks.push({ kind: /^h[1-4]$/i.test(el.tagName) ? "heading" : "text", text: t });
       }
     } catch {
-      // skip an unreadable section rather than fail the whole book
+      skipped++; // skip an unreadable section rather than fail the whole book
     } finally {
       item.unload?.();
     }
   }
-  return { blocks, text: flatten(blocks), kind: "epub" };
+  const notices =
+    skipped > 0
+      ? [`${skipped} book section${skipped === 1 ? "" : "s"} could not be read and ${skipped === 1 ? "was" : "were"} skipped.`]
+      : [];
+  return { blocks, text: flatten(blocks), kind: "epub", notices };
 }
 
 type EpubBook = {
@@ -197,33 +226,54 @@ async function extractPdf(file: File): Promise<ExtractResult> {
   const doc = await pdfjsLib.getDocument({ data }).promise;
   const pageTexts: string[] = [];
 
+  // One bad page must not lose the rest of the document: extract per page,
+  // count what couldn't be read, and surface it so missing content is visible
+  // instead of silent.
+  let emptyPages = 0;
+  let failedPages = 0;
   for (let p = 1; p <= doc.numPages; p++) {
-    const page = await doc.getPage(p);
-    const viewport = page.getViewport({ scale: 1 });
-    const content = await page.getTextContent();
-    const items = content.items
-      .filter((i): i is TextItem => "str" in i && i.str.trim().length > 0)
-      .map((i) => ({
-        x: i.transform[4],
-        y: i.transform[5],
-        w: i.width,
-        str: i.str,
-      }));
-    if (items.length === 0) {
+    try {
+      const page = await doc.getPage(p);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      const items = content.items
+        .filter((i): i is TextItem => "str" in i && i.str.trim().length > 0)
+        .map((i) => ({
+          x: i.transform[4],
+          y: i.transform[5],
+          w: i.width,
+          str: i.str,
+        }));
+      if (items.length === 0) {
+        emptyPages++;
+        pageTexts.push("");
+        continue;
+      }
+      pageTexts.push(readColumns(items, viewport.width));
+    } catch {
+      failedPages++;
       pageTexts.push("");
-      continue;
     }
-    pageTexts.push(readColumns(items, viewport.width));
   }
 
   const joined = pageTexts.join("\n\n");
   const cleaned = cleanText(stripPdfNoise(joined));
   const likelyScanned = cleaned.replace(/\s/g, "").length < 20 && doc.numPages > 0;
+  const notices: string[] = [];
+  if (!likelyScanned && emptyPages > 0)
+    notices.push(
+      `${emptyPages} of ${doc.numPages} page${doc.numPages === 1 ? "" : "s"} had no selectable text (likely images or scans), so that content is not in the reader.`,
+    );
+  if (failedPages > 0)
+    notices.push(
+      `${failedPages} page${failedPages === 1 ? "" : "s"} could not be parsed and ${failedPages === 1 ? "was" : "were"} skipped.`,
+    );
   return {
     blocks: plainBlocks(cleaned),
     text: cleaned,
     kind: "pdf",
     likelyScanned,
+    notices,
   };
 }
 

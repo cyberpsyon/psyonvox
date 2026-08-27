@@ -47,6 +47,8 @@ export type FromWorker =
   | { type: "ready" }
   | { type: "error"; message: string }
   | { type: "chunk"; jobId: number; chunk: Chunk }
+  /** A sentence failed to generate; a silent placeholder chunk was emitted. */
+  | { type: "sentence-error"; jobId: number; index: number }
   | { type: "done"; jobId: number }
   | { type: "export-progress"; jobId: number; done: number; total: number }
   | {

@@ -48,6 +48,7 @@ export default function App() {
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [extractNotices, setExtractNotices] = useState<string[]>([]);
   const [scanned, setScanned] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [webgpu, setWebgpu] = useState(false);
@@ -141,6 +142,7 @@ export default function App() {
   const onFile = useCallback(async (file: File) => {
     stopTts(); // kill the previous document's audio + queue before switching
     setFileError(null);
+    setExtractNotices([]);
     setScanned(false);
     setExtracting(true);
     setFileName(file.name);
@@ -155,6 +157,7 @@ export default function App() {
       setBlocks(res.blocks);
       setFileId(id);
       setFileMeta({ size: file.size, hash });
+      setExtractNotices(res.notices ?? []);
       if (res.likelyScanned) setScanned(true);
       // Prior progress / bookmarks for this exact file.
       const [progress, bms] = await Promise.all([getProgress(id), listBookmarks(id)]);
@@ -443,6 +446,11 @@ export default function App() {
               aloud.
             </p>
           )}
+          {extractNotices.map((n) => (
+            <p key={n} className="mt-3 text-sm text-amber-400">
+              ⚠ {n}
+            </p>
+          ))}
           {fileError && <p className="mt-3 text-sm text-red-400">{fileError}</p>}
         </section>
 
@@ -659,6 +667,17 @@ export default function App() {
               ))}
             </ul>
           </div>
+        )}
+
+        {/* Sentences the TTS engine couldn't voice (replaced with silence) */}
+        {tts.failedSentences.length > 0 && (
+          <p className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
+            {tts.failedSentences.length} sentence
+            {tts.failedSentences.length === 1 ? "" : "s"} could not be voiced and{" "}
+            {tts.failedSentences.length === 1 ? "was" : "were"} replaced with a
+            short pause (first at sentence {Math.min(...tts.failedSentences) + 1}).
+            The text is still shown in the reader.
+          </p>
         )}
 
         {/* Reader */}

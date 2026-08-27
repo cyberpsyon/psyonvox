@@ -54,35 +54,43 @@ async function generate(msg: Extract<ToWorker, { type: "generate" }>) {
   }
   const myJob = ++activeJob;
   const { sentences, startIndex } = msg;
-  try {
-    // One generate() per sentence keeps a stable 1:1 index mapping to the
-    // pre-split display, which powers exact highlighting, resume, and sections.
-    for (let i = startIndex; i < sentences.length; i++) {
-      if (myJob !== activeJob) return; // cancelled / superseded
-      const text = sentences[i];
+  // One generate() per sentence keeps a stable 1:1 index mapping to the
+  // pre-split display, which powers exact highlighting, resume, and sections.
+  // A single bad sentence must never halt the rest of the document: it gets a
+  // short silent placeholder so the playback queue keeps flowing, and the UI
+  // is told which indices were skipped.
+  for (let i = startIndex; i < sentences.length; i++) {
+    if (myJob !== activeJob) return; // cancelled / superseded
+    const text = sentences[i];
+    let samples: Float32Array | null = null;
+    let rate = SR;
+    try {
       // Voice id is validated in the UI; cast past the narrow keyof-VOICES type.
       const audio = await tts.generate(text, { voice: msg.voice as never });
-      if (myJob !== activeJob) return;
-      if (!audio.audio || audio.audio.length === 0) continue; // skip empty clips
-      // Re-encode to 16-bit PCM (see wav.ts) — kokoro's float WAV is unreliable
-      // in the browser <audio> element.
-      const wav = encodeWav16(audio.audio, audio.sampling_rate);
-      const duration = audio.audio.length / audio.sampling_rate;
-      post(
-        {
-          type: "chunk",
-          jobId: msg.jobId,
-          chunk: { index: i, text, wav, duration },
-        },
-        [wav],
-      );
+      if (audio.audio && audio.audio.length > 0) {
+        samples = audio.audio;
+        rate = audio.sampling_rate;
+      }
+    } catch {
+      samples = null;
     }
-    if (myJob === activeJob) post({ type: "done", jobId: msg.jobId });
-  } catch (err) {
-    if (myJob === activeJob) {
-      post({ type: "error", message: (err as Error).message ?? String(err) });
+    if (myJob !== activeJob) return;
+    const failed = samples === null;
+    if (failed) {
+      samples = new Float32Array(Math.round(SR * 0.3)); // 0.3s of silence
+      rate = SR;
     }
+    // Re-encode to 16-bit PCM (see wav.ts) — kokoro's float WAV is unreliable
+    // in the browser <audio> element.
+    const wav = encodeWav16(samples!, rate);
+    const duration = samples!.length / rate;
+    post(
+      { type: "chunk", jobId: msg.jobId, chunk: { index: i, text, wav, duration } },
+      [wav],
+    );
+    if (failed) post({ type: "sentence-error", jobId: msg.jobId, index: i });
   }
+  if (myJob === activeJob) post({ type: "done", jobId: msg.jobId });
 }
 
 const SR = 24000;

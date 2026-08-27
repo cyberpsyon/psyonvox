@@ -83,6 +83,7 @@ export function useTts() {
   const [currentTime, setCurrentTime] = useState(0);
   const [speed, setSpeedState] = useState(1);
   const [voice, setVoice] = useState(DEFAULT_VOICE);
+  const [failedSentences, setFailedSentences] = useState<number[]>([]);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
@@ -261,6 +262,10 @@ export function useTts() {
           else preloadNext();
           break;
         }
+        case "sentence-error":
+          if (msg.jobId !== jobRef.current) return;
+          setFailedSentences((prev) => [...prev, msg.index]);
+          break;
         case "done":
           if (msg.jobId !== jobRef.current) return;
           setGenerating(false);
@@ -332,6 +337,7 @@ export function useTts() {
       st.waitingFor = null;
       st.active = 0;
       setDurations([]);
+      setFailedSentences([]);
       setCurrentSentence(-1);
       setCurrentTime(0);
       setBuffering(true);
@@ -377,6 +383,7 @@ export function useTts() {
       st.active = 0;
     }
     setDurations([]);
+    setFailedSentences([]);
     setIsPlaying(false);
     setBuffering(false);
     setGenerating(false);
@@ -531,6 +538,7 @@ export function useTts() {
     currentTime,
     speed,
     voice,
+    failedSentences,
     exporting,
     exportProgress,
     setVoice,
