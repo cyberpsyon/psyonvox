@@ -817,7 +817,7 @@ export default function App() {
         onNextSection={() => tts.jumpSection(1)}
         onRewind={() => tts.rewind(10)}
         onSpeed={tts.setSpeed}
-        onVoice={tts.setVoice}
+        onVoice={tts.changeVoice}
       />
     </div>
   );

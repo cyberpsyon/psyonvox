@@ -36,6 +36,8 @@ type Internal = {
   durations: number[];
   count: number;
   segments: Segment[];
+  /** Normalized per-segment speech text, kept for on-the-fly voice changes. */
+  spoken: string[];
   schedule: Step[];
   stepPtr: number;
   playingIndex: number;
@@ -100,6 +102,7 @@ export function useTts() {
       durations: [],
       count: 0,
       segments: [],
+      spoken: [],
       schedule: [],
       stepPtr: -1,
       playingIndex: -1,
@@ -331,6 +334,7 @@ export function useTts() {
       st.durations = new Array(segments.length);
       st.count = segments.length;
       st.segments = segments;
+      st.spoken = spoken;
       st.schedule = schedule;
       st.stepPtr = startStep - 1;
       st.playingIndex = -1;
@@ -376,6 +380,7 @@ export function useTts() {
       st.durations = [];
       st.count = 0;
       st.segments = [];
+      st.spoken = [];
       st.schedule = [];
       st.stepPtr = -1;
       st.playingIndex = -1;
@@ -461,6 +466,48 @@ export function useTts() {
     apiRef.current.goToStep(p);
   }, []);
 
+  /**
+   * Switch voice mid-document. Each voice needs its own generated audio, so
+   * the old blob queue is discarded and generation restarts at the current
+   * sentence in the new voice (the current sentence restarts from its top).
+   * With no active document this only updates the voice for the next Read.
+   */
+  const changeVoice = useCallback(
+    (voiceId: string) => {
+      setVoice(voiceId);
+      const st = iRef.current;
+      if (
+        !st ||
+        phase !== "ready" ||
+        st.schedule.length === 0 ||
+        st.spoken.length === 0 ||
+        st.stepPtr < 0
+      )
+        return;
+      send({ type: "cancel" });
+      st.els.forEach((el) => el.pause());
+      st.urls.forEach((u) => u && URL.revokeObjectURL(u));
+      st.urls = new Array(st.count);
+      st.durations = new Array(st.count);
+      st.waitingFor = null;
+      setDurations([]);
+      setFailedSentences([]);
+      setBuffering(true);
+      setGenerating(true);
+      const startStep = Math.min(st.stepPtr, st.schedule.length - 1);
+      const jobId = ++jobRef.current;
+      send({
+        type: "generate",
+        jobId,
+        sentences: st.spoken,
+        voice: voiceId,
+        startIndex: minSpeakIndex(st.schedule.slice(startStep)),
+      });
+      apiRef.current.goToStep(startStep);
+    },
+    [phase],
+  );
+
   const setSpeed = useCallback((x: number) => {
     setSpeedState(x);
     const st = iRef.current;
@@ -542,6 +589,7 @@ export function useTts() {
     exporting,
     exportProgress,
     setVoice,
+    changeVoice,
     loadModel,
     speak,
     exportAudio,
