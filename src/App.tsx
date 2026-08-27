@@ -129,6 +129,37 @@ export default function App() {
     }
     return out;
   }, [segments]);
+  // Elapsed / total audio seconds. Durations are exact once a sentence is
+  // generated; the ungenerated tail is estimated from the observed
+  // seconds-per-character rate (marked as estimated for the "~" prefix).
+  const timeInfo = useMemo(() => {
+    if (segments.length === 0) return null;
+    let knownDur = 0;
+    let knownChars = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const d = tts.durations[i];
+      if (d != null) {
+        knownDur += d;
+        knownChars += spoken[i].length;
+      }
+    }
+    const rate = knownChars > 0 ? knownDur / knownChars : 0.065; // s per char
+    let total = 0;
+    let elapsed = 0;
+    let estimated = false;
+    for (let i = 0; i < segments.length; i++) {
+      let d = tts.durations[i];
+      if (d == null) {
+        d = spoken[i].length * rate;
+        estimated = true;
+      }
+      total += d;
+      if (tts.currentSentence >= 0 && i < tts.currentSentence) elapsed += d;
+    }
+    if (tts.currentSentence >= 0) elapsed += tts.currentTime;
+    return { elapsed, total, estimated };
+  }, [segments, spoken, tts.durations, tts.currentSentence, tts.currentTime]);
+
   const wordCount = useMemo(
     () => (docText ? docText.replace(/\s+/g, " ").trim().split(" ").length : 0),
     [docText],
@@ -776,6 +807,9 @@ export default function App() {
         voice={tts.voice}
         currentSentence={tts.currentSentence}
         total={segments.length}
+        elapsedSec={timeInfo?.elapsed ?? 0}
+        totalSec={timeInfo?.total ?? 0}
+        timeEstimated={timeInfo?.estimated ?? false}
         onToggle={tts.toggle}
         onPrev={tts.prevSentence}
         onNext={tts.nextSentence}
