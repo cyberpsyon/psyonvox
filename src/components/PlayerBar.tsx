@@ -11,6 +11,16 @@ function Icon({ path }: { path: string }) {
 const SPEED_PRESETS = [1, 1.25, 1.5, 2] as const;
 const formatSpeed = (s: number) => (Number.isInteger(s) ? String(s) : s.toFixed(2).replace(/0$/, ""));
 
+function formatClock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`
+    : `${m}:${String(ss).padStart(2, "0")}`;
+}
+
 const ICONS = {
   play: "M8 5v14l11-7z",
   pause: "M6 5h4v14H6zM14 5h4v14h-4z",
@@ -31,6 +41,9 @@ export function PlayerBar({
   voice,
   currentSentence,
   total,
+  elapsedSec,
+  totalSec,
+  timeEstimated,
   onToggle,
   onPrev,
   onNext,
@@ -48,6 +61,11 @@ export function PlayerBar({
   voice: string;
   currentSentence: number;
   total: number;
+  /** Audio seconds elapsed / total (unadjusted for playback speed). */
+  elapsedSec: number;
+  totalSec: number;
+  /** True while any duration in the total is still an estimate. */
+  timeEstimated: boolean;
   onToggle: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -61,6 +79,10 @@ export function PlayerBar({
     total > 0 && currentSentence >= 0
       ? Math.round(((currentSentence + 1) / total) * 100)
       : 0;
+  // Wall-clock at the current speed: 40 min of audio at 2x is 20 min of
+  // listening. Both figures shift when the speed changes.
+  const wallElapsed = elapsedSec / speed;
+  const wallRemaining = Math.max(0, totalSec - elapsedSec) / speed;
   return (
     <div className="sticky bottom-0 z-10 border-t border-border bg-surface/95 backdrop-blur">
       {total > 0 && (
@@ -173,13 +195,31 @@ export function PlayerBar({
 
         <VoicePicker value={voice} onChange={onVoice} />
 
-        <div className="flex w-full items-center gap-3 font-mono text-xs text-muted sm:w-auto">
-          {total > 0 && currentSentence >= 0 && (
-            <span className="whitespace-nowrap">
-              {(currentSentence + 1).toLocaleString()} / {total.toLocaleString()}
+        {/* Counter and status keep reserved, tabular widths so toggling
+            play/pause never changes this block's size: variable text here
+            used to reflow the wrapped row and shove the speed/voice controls
+            around mid-click. */}
+        <div className="flex w-full items-center justify-end gap-3 font-mono text-xs tabular-nums text-muted sm:w-auto">
+          {total > 0 && totalSec > 0 && (
+            <span
+              className="whitespace-nowrap"
+              title={
+                timeEstimated
+                  ? "Remaining time is estimated until all audio is generated; adjusted for playback speed"
+                  : "Adjusted for playback speed"
+              }
+            >
+              {formatClock(wallElapsed)} · {timeEstimated ? "~" : ""}
+              {formatClock(wallRemaining)} left
             </span>
           )}
-          <span aria-live="polite">
+          {total > 0 && (
+            <span className="whitespace-nowrap">
+              {currentSentence >= 0 ? (currentSentence + 1).toLocaleString() : "–"}{" "}
+              / {total.toLocaleString()}
+            </span>
+          )}
+          <span aria-live="polite" className="inline-block w-[11ch] text-right">
             {generating
               ? "generating…"
               : buffering
