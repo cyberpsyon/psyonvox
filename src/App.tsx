@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTts } from "./hooks/useTts";
-import { extractFile } from "./lib/extract";
+import { extractFile, extractText } from "./lib/extract";
 import { segment } from "./lib/segment";
 import {
   approxDownloadMB,
@@ -11,7 +11,7 @@ import {
 import { Reader } from "./components/Reader";
 import { PlayerBar } from "./components/PlayerBar";
 import { Settings } from "./components/Settings";
-import { ACCEPT, type Block } from "./lib/extract";
+import { ACCEPT, type Block, type ExtractResult } from "./lib/extract";
 import { linearSchedule } from "./lib/schedule";
 import type { ExportMode } from "./lib/types";
 import {
@@ -30,6 +30,7 @@ import {
   removeBookmark,
   saveProgress,
   setSetting,
+  textIdentity,
   type Bookmark,
   type FileMeta,
 } from "./lib/store";
@@ -139,38 +140,62 @@ export default function App() {
   }, []);
 
   const stopTts = tts.stop;
-  const onFile = useCallback(async (file: File) => {
-    stopTts(); // kill the previous document's audio + queue before switching
-    setFileError(null);
-    setExtractNotices([]);
-    setScanned(false);
-    setExtracting(true);
-    setFileName(file.name);
-    setResumeInfo(null);
-    setBookmarks([]);
-    try {
-      const [{ fileId: id, hash }, res] = await Promise.all([
-        fileIdentity(file),
-        extractFile(file),
-      ]);
-      setDocText(res.text);
-      setBlocks(res.blocks);
-      setFileId(id);
-      setFileMeta({ size: file.size, hash });
-      setExtractNotices(res.notices ?? []);
-      if (res.likelyScanned) setScanned(true);
-      // Prior progress / bookmarks for this exact file.
-      const [progress, bms] = await Promise.all([getProgress(id), listBookmarks(id)]);
-      if (progress && progress.lastIndex > 0) setResumeInfo(progress);
-      setBookmarks(bms);
-    } catch (err) {
-      setFileError((err as Error).message ?? "Could not read that file.");
-      setDocText("");
-      setBlocks([]);
-    } finally {
-      setExtracting(false);
-    }
-  }, [stopTts]);
+  // Shared document-ingest path for files and pasted text: identical identity,
+  // resume, bookmarks, and notice handling for both sources.
+  const ingest = useCallback(
+    async (
+      name: string,
+      size: number,
+      identity: Promise<{ fileId: string; hash: string }>,
+      extraction: Promise<ExtractResult>,
+    ) => {
+      stopTts(); // kill the previous document's audio + queue before switching
+      setFileError(null);
+      setExtractNotices([]);
+      setScanned(false);
+      setExtracting(true);
+      setFileName(name);
+      setResumeInfo(null);
+      setBookmarks([]);
+      try {
+        const [{ fileId: id, hash }, res] = await Promise.all([identity, extraction]);
+        setDocText(res.text);
+        setBlocks(res.blocks);
+        setFileId(id);
+        setFileMeta({ size, hash });
+        setExtractNotices(res.notices ?? []);
+        if (res.likelyScanned) setScanned(true);
+        // Prior progress / bookmarks for this exact document.
+        const [progress, bms] = await Promise.all([getProgress(id), listBookmarks(id)]);
+        if (progress && progress.lastIndex > 0) setResumeInfo(progress);
+        setBookmarks(bms);
+      } catch (err) {
+        setFileError((err as Error).message ?? "Could not read that document.");
+        setDocText("");
+        setBlocks([]);
+      } finally {
+        setExtracting(false);
+      }
+    },
+    [stopTts],
+  );
+
+  const onFile = useCallback(
+    (file: File) => ingest(file.name, file.size, fileIdentity(file), extractFile(file)),
+    [ingest],
+  );
+
+  // Pasted-text input (toggle inside the dropzone).
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const onPasteSubmit = useCallback(() => {
+    const text = pasteText.trim();
+    if (!text) return;
+    const firstLine = text.split(/\n/)[0].replace(/^#{1,6}\s*/, "").trim();
+    const name = firstLine ? `Pasted: ${firstLine.slice(0, 48)}` : "Pasted text";
+    setPasteOpen(false);
+    void ingest(name, text.length, textIdentity(text), extractText(text));
+  }, [pasteText, ingest]);
 
   // Persist resume position as the active sentence advances (debounced).
   useEffect(() => {
@@ -421,17 +446,29 @@ export default function App() {
           <p className="mb-4 text-base text-text">
             Drop a document here to read it aloud
           </p>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              fileInputRef.current?.click();
-            }}
-            className="rounded-md border border-accent px-4 py-2 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-bg"
-          >
-            Choose a file
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              className="rounded-md border border-accent px-4 py-2 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-bg"
+            >
+              Choose a file
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setPasteOpen((v) => !v);
+              }}
+              aria-expanded={pasteOpen}
+              className="rounded-md border border-border px-4 py-2 text-sm text-muted transition-colors hover:border-accent hover:text-accent"
+            >
+              {pasteOpen ? "Hide paste box" : "Paste text instead"}
+            </button>
+          </div>
           <p className="mt-4 text-xs text-muted">
-            PDF · Markdown · TXT · Word · PowerPoint · EPUB
+            PDF · Markdown · TXT · Word · PowerPoint · EPUB · pasted text
           </p>
           {fileName && (
             <p className="mt-3 font-mono text-xs text-muted">
@@ -453,6 +490,44 @@ export default function App() {
           ))}
           {fileError && <p className="mt-3 text-sm text-red-400">{fileError}</p>}
         </section>
+
+        {/* Paste-text panel (kept outside the dropzone so clicks and drops
+            inside it never trigger the file picker) */}
+        {pasteOpen && (
+          <section className="mb-6 rounded-lg border border-border bg-surface/60 p-4">
+            <h3 className="mb-2 font-mono text-xs uppercase tracking-wide text-muted">
+              Paste text
+            </h3>
+            <textarea
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="Paste anything here: notes, an article, a study guide. Markdown is detected automatically."
+              rows={8}
+              className="w-full resize-y rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
+            />
+            <div className="mt-3 flex items-center gap-3">
+              <button
+                onClick={onPasteSubmit}
+                disabled={!pasteText.trim() || extracting}
+                className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
+              >
+                Read this text
+              </button>
+              <button
+                onClick={() => {
+                  setPasteOpen(false);
+                  setPasteText("");
+                }}
+                className="rounded-md border border-border px-3 py-2 text-sm text-muted transition-colors hover:border-accent hover:text-text"
+              >
+                Cancel
+              </button>
+              <span className="ml-auto font-mono text-xs text-muted">
+                {pasteText.length.toLocaleString()} chars
+              </span>
+            </div>
+          </section>
+        )}
 
         {/* Recent files (resume when reopened — file contents aren't stored) */}
         {!docText && recent.length > 0 && (

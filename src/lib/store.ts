@@ -57,17 +57,33 @@ function db() {
   return dbPromise;
 }
 
+async function sha12(buf: ArrayBuffer | Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", buf as ArrayBuffer);
+  return [...new Uint8Array(digest)]
+    .slice(0, 6)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 /** Stable id from name + size + SHA-256 content hash (first 12 hex chars). */
 export async function fileIdentity(
   file: File,
 ): Promise<{ fileId: string; hash: string }> {
-  const buf = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  const hash = [...new Uint8Array(digest)]
-    .slice(0, 6)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const hash = await sha12(await file.arrayBuffer());
   return { fileId: `${file.name}:${file.size}:${hash}`, hash };
+}
+
+/**
+ * Identity for pasted text: same shape as fileIdentity so resume, recents and
+ * bookmarks work identically. The same pasted content always maps to the same
+ * id regardless of the derived display name.
+ */
+export async function textIdentity(
+  text: string,
+): Promise<{ fileId: string; hash: string }> {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await sha12(bytes);
+  return { fileId: `pasted:${bytes.length}:${hash}`, hash };
 }
 
 export async function getProgress(fileId: string): Promise<FileMeta | undefined> {
