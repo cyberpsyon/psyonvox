@@ -5,6 +5,7 @@ import { DEFAULT_VOICE } from "../lib/voices";
 import { sectionJump, type Segment } from "../lib/segment";
 import { minSpeakIndex, type Step } from "../lib/schedule";
 import type { ExportMode } from "../lib/types";
+import { requestPersistentStorage } from "../lib/store";
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 
@@ -67,7 +68,7 @@ export function useTts() {
       setDownload(null);
       setPhase("error");
       setError(
-        "The voice model didn't start downloading (no data after 30s). Something is blocking it — usually a browser extension (ad-blocker, media/video helper), a VPN, or a network filter. Try an incognito window, whitelist huggingface.co, or clear this site's data, then Load again.",
+        "The voice model didn't start downloading (no data after 30s). Something is blocking it, usually a browser extension (ad-blocker, media/video helper), a VPN, or a network filter. Try an incognito window, whitelist huggingface.co, or clear this site's data, then Load again.",
       );
     }, 30_000);
   };
@@ -206,6 +207,8 @@ export function useTts() {
           attemptRef.current = null;
           setPhase("ready");
           setDownload(null);
+          // The model is now in Cache Storage; ask the browser to keep it.
+          void requestPersistentStorage();
           break;
         case "error": {
           clearStallTimer();
@@ -215,7 +218,7 @@ export function useTts() {
             const fb = { device: "wasm", dtype: "q8" } as const;
             attemptRef.current = { device: fb.device, dtype: fb.dtype };
             setNotice(
-              "WebGPU unavailable on this browser — falling back to the wasm engine (~90 MB).",
+              "WebGPU unavailable on this browser. Falling back to the wasm engine (~90 MB).",
             );
             setError(null);
             setPhase("loading-model");
@@ -520,6 +523,8 @@ export function useTts() {
     }
   }, []);
 
+  const clearError = useCallback(() => setError(null), []);
+
   const cancelExport = useCallback(() => {
     send({ type: "cancel" }); // bumps the worker's activeJob; the export loop bails
     setExporting(false);
@@ -590,6 +595,7 @@ export function useTts() {
     exportProgress,
     setVoice,
     changeVoice,
+    clearError,
     loadModel,
     speak,
     exportAudio,

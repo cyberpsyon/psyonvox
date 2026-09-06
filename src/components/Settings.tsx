@@ -1,5 +1,13 @@
 import { useState } from "react";
 import type { SpeechOptions } from "../lib/pronounce";
+import type { TextSize } from "./Reader";
+
+const TEXT_SIZES: { id: TextSize; label: string }[] = [
+  { id: "s", label: "S" },
+  { id: "m", label: "M" },
+  { id: "l", label: "L" },
+  { id: "xl", label: "XL" },
+];
 
 function Toggle({
   label,
@@ -36,6 +44,8 @@ export function Settings({
   userTerms,
   onAddTerm,
   onRemoveTerm,
+  textSize,
+  onTextSize,
 }: {
   opts: SpeechOptions;
   onOpts: (o: SpeechOptions) => void;
@@ -44,6 +54,8 @@ export function Settings({
   userTerms: Record<string, string>;
   onAddTerm: (term: string, say: string) => void;
   onRemoveTerm: (term: string) => void;
+  textSize: TextSize;
+  onTextSize: (s: TextSize) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
@@ -65,7 +77,7 @@ export function Settings({
         aria-expanded={open}
         className="flex w-full items-center justify-between px-4 py-3 text-sm font-semibold"
       >
-        <span>Settings — pronunciation &amp; reading</span>
+        <span>Settings: pronunciation, reading, text size</span>
         <span className="font-mono text-xs text-muted">{open ? "▾" : "▸"}</span>
       </button>
 
@@ -90,6 +102,28 @@ export function Settings({
               checked={includeCode}
               onChange={onIncludeCode}
             />
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <h4 className="font-mono text-xs uppercase tracking-wide text-muted">
+              Reader text size
+            </h4>
+            <div className="flex items-center gap-1" role="group" aria-label="Reader text size">
+              {TEXT_SIZES.map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => onTextSize(t.id)}
+                  aria-pressed={textSize === t.id}
+                  className={`rounded-md px-2.5 py-1 font-mono text-xs transition-colors ${
+                    textSize === t.id
+                      ? "bg-accent/15 text-accent-bright"
+                      : "text-muted hover:bg-bg hover:text-text"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="mt-5">
@@ -141,7 +175,7 @@ export function Settings({
               </ul>
             )}
             <p className="mt-2 text-xs text-muted">
-              Overrides apply to speech only — the on-screen text is unchanged. The
+              Overrides apply to speech only; the on-screen text is unchanged. The
               base dictionary already covers NIST, ISO, CVE, SIEM, and more.
             </p>
           </div>

@@ -8,9 +8,11 @@ import {
   resolvePair,
   type DevicePreference,
 } from "./lib/device";
-import { Reader } from "./components/Reader";
+import { Reader, type TextSize } from "./components/Reader";
 import { PlayerBar } from "./components/PlayerBar";
 import { Settings } from "./components/Settings";
+import { PrivacyPanel } from "./components/PrivacyPanel";
+import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { ACCEPT, type Block, type ExtractResult } from "./lib/extract";
 import { linearSchedule } from "./lib/schedule";
 import type { ExportMode } from "./lib/types";
@@ -28,6 +30,7 @@ import {
   listBookmarks,
   recentFiles,
   removeBookmark,
+  removeRecent,
   saveProgress,
   setSetting,
   textIdentity,
@@ -53,6 +56,8 @@ export default function App() {
   const [scanned, setScanned] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [webgpu, setWebgpu] = useState(false);
+  const [webgpuProbed, setWebgpuProbed] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // persistence
   const [fileId, setFileId] = useState<string | null>(null);
@@ -66,20 +71,33 @@ export default function App() {
   const [speechOpts, setSpeechOpts] = useState<SpeechOptions>(DEFAULT_SPEECH_OPTIONS);
   const [includeCode, setIncludeCode] = useState(false);
   const [userTerms, setUserTerms] = useState<Record<string, string>>({});
+  const [textSize, setTextSize] = useState<TextSize>("m");
+  // Engine choice sticks across visits; once the model has loaded successfully
+  // it is in Cache Storage, so later visits load it automatically (cheap).
+  const [modelLoadedOnce, setModelLoadedOnce] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
-  useEffect(() => {
-    void Promise.all([
+  const loadSettings = useCallback(async () => {
+    const [o, c, t, ts, ep, once] = await Promise.all([
       getSetting<SpeechOptions>("speechOpts", DEFAULT_SPEECH_OPTIONS),
       getSetting<boolean>("includeCode", false),
       getSetting<Record<string, string>>("userTerms", {}),
-    ]).then(([o, c, t]) => {
-      setSpeechOpts(o);
-      setIncludeCode(c);
-      setUserTerms(t);
-      setSettingsLoaded(true);
-    });
+      getSetting<TextSize>("textSize", "m"),
+      getSetting<DevicePreference>("enginePref", "auto"),
+      getSetting<boolean>("modelLoadedOnce", false),
+    ]);
+    setSpeechOpts(o);
+    setIncludeCode(c);
+    setUserTerms(t);
+    setTextSize(ts);
+    setPref(ep);
+    setModelLoadedOnce(once);
+    setSettingsLoaded(true);
   }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
 
   useEffect(() => {
     if (settingsLoaded) void setSetting("speechOpts", speechOpts);
@@ -90,19 +108,48 @@ export default function App() {
   useEffect(() => {
     if (settingsLoaded) void setSetting("userTerms", userTerms);
   }, [userTerms, settingsLoaded]);
+  useEffect(() => {
+    if (settingsLoaded) void setSetting("textSize", textSize);
+  }, [textSize, settingsLoaded]);
+  useEffect(() => {
+    if (settingsLoaded) void setSetting("enginePref", pref);
+  }, [pref, settingsLoaded]);
+  useEffect(() => {
+    if (tts.phase === "ready" && !modelLoadedOnce) {
+      setModelLoadedOnce(true);
+      void setSetting("modelLoadedOnce", true);
+    }
+  }, [tts.phase, modelLoadedOnce]);
 
   const dict = useMemo(() => mergeDict(userTerms), [userTerms]);
 
   // Real capability probe — navigator.gpu can exist without a working adapter.
   useEffect(() => {
     let alive = true;
-    void probeWebGPU().then((ok) => alive && setWebgpu(ok));
+    void probeWebGPU().then((ok) => {
+      if (!alive) return;
+      setWebgpu(ok);
+      setWebgpuProbed(true);
+    });
     return () => {
       alive = false;
     };
   }, []);
 
   const resolved = resolvePair(pref, webgpu);
+
+  // Auto-load on return visits: the model is already cached, so this costs a
+  // few seconds of CPU, not a download. Skipped on metered connections in case
+  // the cache was evicted, and never repeated within a session.
+  const autoLoadedRef = useRef(false);
+  const { loadModel, phase } = tts;
+  useEffect(() => {
+    if (autoLoadedRef.current) return;
+    if (!settingsLoaded || !webgpuProbed || !modelLoadedOnce || metered) return;
+    if (phase !== "idle") return;
+    autoLoadedRef.current = true;
+    loadModel(resolvePair(pref, webgpu));
+  }, [settingsLoaded, webgpuProbed, modelLoadedOnce, metered, phase, pref, webgpu, loadModel]);
   const segments = useMemo(() => segment(blocks), [blocks]);
   const spoken = useMemo(
     () => segments.map((s) => toSpoken(s, dict, speechOpts, includeCode)),
@@ -245,6 +292,22 @@ export default function App() {
     return () => clearTimeout(t);
   }, [tts.currentSentence, fileId, fileMeta, fileName, segments.length]);
 
+  // Tab title follows the document so it is findable among many tabs.
+  useEffect(() => {
+    document.title = fileName ? `${fileName} · PsyonVox` : "PsyonVox: Read Aloud";
+  }, [fileName]);
+
+  // Closing the tab mid-export silently throws away minutes of generation.
+  useEffect(() => {
+    if (!tts.exporting) return;
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [tts.exporting]);
+
   // Media Session metadata (title on the lock screen).
   useEffect(() => {
     if ("mediaSession" in navigator && fileName) {
@@ -267,6 +330,29 @@ export default function App() {
     });
     setBookmarks(await listBookmarks(fileId));
   }, [fileId, tts.currentSentence, segments]);
+
+  const onForgetRecent = useCallback(async (id: string) => {
+    await removeRecent(id);
+    setRecent(await recentFiles());
+    if (id === fileId) {
+      setResumeInfo(null);
+      setBookmarks([]);
+    }
+  }, [fileId]);
+
+  // After "Clear saved data": drop in-memory copies of everything persisted.
+  const onDataCleared = useCallback(() => {
+    setRecent([]);
+    setResumeInfo(null);
+    setBookmarks([]);
+    setUserTerms({});
+    setSpeechOpts(DEFAULT_SPEECH_OPTIONS);
+    setIncludeCode(false);
+    setTextSize("m");
+    // modelLoadedOnce stays as-is in memory: the model really is loaded, and
+    // leaving the state untouched means the flag is not written back to the
+    // freshly cleared store, so the next visit asks before loading.
+  }, []);
 
   const onRemoveBookmark = useCallback(
     async (id?: number) => {
@@ -311,13 +397,20 @@ export default function App() {
     };
   }, []);
 
-  // ---- keyboard shortcuts (space, ←/→ sentence, [ / ] section, R rewind) ----
+  // ---- keyboard shortcuts (space, ←/→ sentence, [ / ] section, R rewind,
+  //      B bookmark, ? help) ----
   const { toggle, nextSentence, prevSentence, jumpSection, rewind } = tts;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA")
         return;
+      if (e.key === "?") {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser chords alone
       switch (e.code) {
         case "Space":
           e.preventDefault();
@@ -343,11 +436,15 @@ export default function App() {
           e.preventDefault();
           rewind(10);
           break;
+        case "KeyB":
+          e.preventDefault();
+          void onBookmark();
+          break;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggle, nextSentence, prevSentence, jumpSection, rewind]);
+  }, [toggle, nextSentence, prevSentence, jumpSection, rewind, onBookmark]);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -359,7 +456,7 @@ export default function App() {
               <span className="text-text">Vox</span>
             </h1>
             <p className="text-xs text-muted">
-              Reads your documents aloud — 100% in your browser. Files never leave
+              Reads your documents aloud, 100% in your browser. Files never leave
               your device.
             </p>
           </div>
@@ -381,7 +478,7 @@ export default function App() {
               once, then it's cached on this device.{" "}
               {webgpu
                 ? "WebGPU detected."
-                : "WebGPU not detected — using the wasm path."}
+                : "WebGPU not detected, so the wasm path is used."}
             </p>
             {metered && (
               <p className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
@@ -410,7 +507,11 @@ export default function App() {
                 disabled={tts.phase === "loading-model"}
                 className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
               >
-                {tts.phase === "loading-model" ? "Loading…" : "Load voice model"}
+                {tts.phase === "loading-model"
+                  ? modelLoadedOnce
+                    ? "Loading cached model…"
+                    : "Loading…"
+                  : "Load voice model"}
               </button>
             </div>
 
@@ -444,6 +545,24 @@ export default function App() {
               <p className="mt-3 text-sm text-red-400">Error: {tts.error}</p>
             )}
           </section>
+        )}
+
+        {/* Runtime errors after the model is ready (generation / export). The
+            model panel above is hidden by then, so they need their own home. */}
+        {tts.phase === "ready" && tts.error && (
+          <div
+            role="alert"
+            className="mb-6 flex items-start gap-3 rounded-md border border-red-400/40 bg-red-400/10 px-3 py-2 text-sm text-red-300"
+          >
+            <span className="flex-1">{tts.error}</span>
+            <button
+              onClick={tts.clearError}
+              aria-label="Dismiss error"
+              className="text-red-300/70 hover:text-red-200"
+            >
+              ✕
+            </button>
+          </div>
         )}
 
         {/* File input */}
@@ -509,9 +628,9 @@ export default function App() {
           )}
           {scanned && (
             <p className="mt-3 text-sm text-amber-400">
-              This PDF has little or no selectable text — it looks scanned
-              (image-only). OCR isn't available yet, so there's nothing to read
-              aloud.
+              This PDF has little or no selectable text. It looks scanned
+              (image-only), and OCR isn't available yet, so there's nothing to
+              read aloud.
             </p>
           )}
           {extractNotices.map((n) => (
@@ -563,22 +682,38 @@ export default function App() {
         {/* Recent files (resume when reopened — file contents aren't stored) */}
         {!docText && recent.length > 0 && (
           <section className="mb-6 rounded-lg border border-border bg-surface/60 p-4">
-            <h3 className="mb-2 font-mono text-xs uppercase tracking-wide text-muted">
-              Recent files
-            </h3>
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="font-mono text-xs uppercase tracking-wide text-muted">
+                Recent files
+              </h3>
+              <button
+                onClick={() => void Promise.all(recent.map((r) => onForgetRecent(r.fileId)))}
+                className="text-xs text-muted hover:text-red-400"
+              >
+                Clear list
+              </button>
+            </div>
             <ul className="flex flex-col gap-1 text-sm">
               {recent.map((r) => (
                 <li key={r.fileId} className="flex items-center justify-between gap-3">
                   <span className="truncate text-text/80">{r.name}</span>
-                  <span className="whitespace-nowrap font-mono text-xs text-muted">
+                  <span className="flex items-center gap-3 whitespace-nowrap font-mono text-xs text-muted">
                     sentence {r.lastIndex + 1} / {r.sentenceCount}
+                    <button
+                      onClick={() => void onForgetRecent(r.fileId)}
+                      aria-label={`Forget ${r.name}`}
+                      title="Forget this file's position and bookmarks"
+                      className="text-muted hover:text-red-400"
+                    >
+                      ✕
+                    </button>
                   </span>
                 </li>
               ))}
             </ul>
             <p className="mt-2 text-xs text-muted">
-              Choose or drop the same file again to pick up where you left off —
-              file contents are never stored.
+              Choose or drop the same file again to pick up where you left off.
+              File contents are never stored.
             </p>
           </section>
         )}
@@ -593,6 +728,8 @@ export default function App() {
             userTerms={userTerms}
             onAddTerm={onAddTerm}
             onRemoveTerm={onRemoveTerm}
+            textSize={textSize}
+            onTextSize={setTextSize}
           />
         )}
 
@@ -735,9 +872,9 @@ export default function App() {
 
             <p className="mt-3 text-xs text-muted">
               {exportMode === "chapters"
-                ? "Chapter markers (ID3 CHAP) are honored by some players and ignored by others — use the per-section ZIP if your player skips them."
+                ? "Chapter markers (ID3 CHAP) are honored by some players and ignored by others. Use the per-section ZIP if your player skips them."
                 : exportMode === "zip"
-                  ? "One MP3 per detected section, bundled in a ZIP — the always-works way to get chapters."
+                  ? "One MP3 per detected section, bundled in a ZIP: the always-works way to get chapters."
                   : "Regenerates the whole document as one MP3 at full speed (independent of the player)."}
             </p>
           </section>
@@ -793,10 +930,15 @@ export default function App() {
             durations={tts.durations}
             currentSentence={tts.currentSentence}
             currentTime={tts.currentTime}
+            textSize={textSize}
             onSentenceClick={tts.seekToSentence}
           />
         </section>
+
+        <PrivacyPanel modelReady={tts.phase === "ready"} onDataCleared={onDataCleared} />
       </main>
+
+      <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <PlayerBar
         isPlaying={tts.isPlaying}
@@ -818,6 +960,7 @@ export default function App() {
         onRewind={() => tts.rewind(10)}
         onSpeed={tts.setSpeed}
         onVoice={tts.changeVoice}
+        onHelp={() => setHelpOpen(true)}
       />
     </div>
   );

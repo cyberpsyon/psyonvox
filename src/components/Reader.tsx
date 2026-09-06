@@ -8,17 +8,28 @@ type Group =
   | { type: "table"; seg: Segment }
   | { type: "para"; items: Segment[] };
 
+export type TextSize = "s" | "m" | "l" | "xl";
+
+const SIZE_CLASS: Record<TextSize, string> = {
+  s: "text-base leading-8",
+  m: "text-[1.15rem] leading-9",
+  l: "text-[1.35rem] leading-10",
+  xl: "text-[1.6rem] leading-[3rem]",
+};
+
 export function Reader({
   segments,
   durations,
   currentSentence,
   currentTime,
+  textSize = "m",
   onSentenceClick,
 }: {
   segments: Segment[];
   durations: number[];
   currentSentence: number;
   currentTime: number;
+  textSize?: TextSize;
   onSentenceClick: (i: number) => void;
 }) {
   const activeRef = useRef<HTMLElement | null>(null);
@@ -63,7 +74,7 @@ export function Reader({
   const refFor = (i: number) => (i === currentSentence ? activeRef : undefined);
 
   return (
-    <div className="font-sans text-[1.15rem] leading-9">
+    <div className={`font-sans ${SIZE_CLASS[textSize]}`}>
       {groups.map((g, gi) => {
         if (g.type === "heading") {
           return (

@@ -52,6 +52,7 @@ export function PlayerBar({
   onRewind,
   onSpeed,
   onVoice,
+  onHelp,
 }: {
   isPlaying: boolean;
   buffering: boolean;
@@ -74,6 +75,8 @@ export function PlayerBar({
   onRewind: () => void;
   onSpeed: (x: number) => void;
   onVoice: (id: string) => void;
+  /** Opens the keyboard-shortcut list. */
+  onHelp: () => void;
 }) {
   const pct =
     total > 0 && currentSentence >= 0
@@ -194,6 +197,15 @@ export function PlayerBar({
         </div>
 
         <VoicePicker value={voice} onChange={onVoice} />
+
+        <button
+          onClick={onHelp}
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts ( ? )"
+          className="rounded-md border border-border px-2 py-1 font-mono text-xs text-muted hover:border-accent hover:text-text"
+        >
+          ?
+        </button>
 
         {/* Counter and status keep reserved, tabular widths so toggling
             play/pause never changes this block's size: variable text here

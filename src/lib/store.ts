@@ -120,3 +120,67 @@ export async function getSetting<T>(key: string, fallback: T): Promise<T> {
 export async function setSetting(key: string, value: unknown): Promise<void> {
   await (await db()).put("settings", value, key);
 }
+
+// ---- Privacy / storage controls ----
+
+/** Forget one entry in the recent-files list (its bookmarks go with it). */
+export async function removeRecent(fileId: string): Promise<void> {
+  const d = await db();
+  const tx = d.transaction(["files", "bookmarks"], "readwrite");
+  await tx.objectStore("files").delete(fileId);
+  const bmStore = tx.objectStore("bookmarks");
+  for (const bm of await bmStore.index("byFile").getAll(fileId)) {
+    if (bm.id != null) await bmStore.delete(bm.id);
+  }
+  await tx.done;
+}
+
+/** Wipe everything this app saved: progress, bookmarks, and settings. */
+export async function clearAllData(): Promise<void> {
+  const d = await db();
+  const tx = d.transaction(["files", "bookmarks", "settings"], "readwrite");
+  await Promise.all([
+    tx.objectStore("files").clear(),
+    tx.objectStore("bookmarks").clear(),
+    tx.objectStore("settings").clear(),
+  ]);
+  await tx.done;
+}
+
+/** Cache API bucket transformers.js uses for the downloaded voice model. */
+const MODEL_CACHE = "transformers-cache";
+
+/** Delete the cached voice model so the next load re-downloads it. */
+export async function clearModelCache(): Promise<boolean> {
+  if (typeof caches === "undefined") return false;
+  return caches.delete(MODEL_CACHE);
+}
+
+export type StorageInfo = { usage: number; quota: number; persisted: boolean };
+
+/** Bytes used / available for this origin, and whether it's evict-protected. */
+export async function storageInfo(): Promise<StorageInfo | null> {
+  if (typeof navigator === "undefined" || !navigator.storage?.estimate) return null;
+  try {
+    const [est, persisted] = await Promise.all([
+      navigator.storage.estimate(),
+      navigator.storage.persisted?.() ?? Promise.resolve(false),
+    ]);
+    return { usage: est.usage ?? 0, quota: est.quota ?? 0, persisted };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ask the browser not to evict this origin's storage under pressure. The
+ * voice model is a large one-time download; losing it to eviction means
+ * downloading it again. Browsers may deny silently; that is fine.
+ */
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    return (await navigator.storage?.persist?.()) ?? false;
+  } catch {
+    return false;
+  }
+}

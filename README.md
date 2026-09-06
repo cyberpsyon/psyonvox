@@ -28,7 +28,8 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
   click-any-sentence, resume + bookmarks + recent files, and Media Session
   (lock-screen / headphone) controls.
 - **Keyboard shortcuts.** `Space` play/pause, `←`/`→` previous/next sentence,
-  `[`/`]` previous/next section, `R` rewind 10 s.
+  `[`/`]` previous/next section, `R` rewind 10 s, `B` bookmark, `?` shows the
+  full list.
 - **Text intelligence.** Shared pronunciation dictionary (NIST, ISO, CVE, SIEM,
   and more), user-extendable in Settings; junk-skipping (URLs, citations,
   footnotes); acronym spell-out; code/table blocks announced and skipped (or
@@ -37,7 +38,10 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
 - **MP3 export.** Single file, single file + ID3 chapter markers, or one MP3
   per section zipped (the always-works chapter fallback); 64/96/128 kbps, with
   live progress and cancel.
-- **Privacy.** Everything runs locally in the browser. Nothing is uploaded.
+- **Privacy.** Everything runs locally in the browser. Nothing is uploaded, and
+  fonts are bundled so the page makes no third-party requests at all. A
+  **Privacy & storage** panel shows how much space the site uses and lets you
+  delete the cached model or wipe saved positions, bookmarks, and settings.
 
 ## How to use
 
@@ -48,9 +52,9 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
 2. **Open a document.** Drag and drop it anywhere on the dropzone, or click the
    dropzone to browse. The extracted text appears in the reader below.
 3. **Tune it (optional).** Open **Settings** to toggle junk-skipping, acronym
-   spell-out, or code-block reading, and to add custom pronunciations (e.g.
-   `Kubernetes → koo-ber-net-eez`). Overrides affect speech only; on-screen
-   text is unchanged.
+   spell-out, or code-block reading, pick a reader text size, and add custom
+   pronunciations (e.g. `Kubernetes → koo-ber-net-eez`). Overrides affect
+   speech only; on-screen text is unchanged.
 4. **Hit Read aloud.** The current sentence highlights as it's spoken, with
    estimated word tracking, and the page follows along without fighting your
    own scrolling. Click any sentence to jump there.
@@ -61,6 +65,8 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
 6. **Come back later.** Progress is saved automatically. Reopen the same file
    and a **Resume at sentence N** button picks up where you left off; bookmarks
    mark spots to jump back to. Only positions are stored, never file contents.
+   Your engine choice is remembered too, and once the model has loaded once it
+   loads automatically on the next visit (from the on-device cache).
 7. **Export to MP3.** Choose a format (single file, chaptered file, or
    per-section ZIP) and bitrate, then **Export**. Generation runs at full speed
    independent of playback and can be cancelled mid-way.
@@ -99,12 +105,24 @@ consistent across the two.
 `npm run build` produces a static `dist/`. Host it on any static host
 (Cloudflare Pages, Netlify, GitHub Pages, etc.). No server required.
 
+`public/_headers` ships a strict Content Security Policy plus the usual
+hardening headers (no framing, no referrer, nosniff, cross-origin opener
+isolation). Cloudflare Pages and Netlify apply it automatically; on other hosts
+copy those headers into your server config. The CSP allows outbound connections
+only to Hugging Face (model download) and jsDelivr (onnxruntime fallback).
+
+Files larger than 250 MB are refused before parsing so a single document cannot
+exhaust the tab.
+
 ## Privacy
 
 Documents are parsed on-device and audio is generated on-device by a model that
 runs in your browser. Nothing is uploaded; your files never leave your device.
 Resume positions, bookmarks, and settings live in your browser's local storage;
-file contents are never stored.
+file contents are never stored. The only network requests the app makes are the
+one-time model download from Hugging Face and the initial page load. The
+**Privacy & storage** panel at the bottom of the page shows what is stored and
+clears it on request.
 
 ## Credits
 

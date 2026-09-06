@@ -1,0 +1,28 @@
+# Security headers for Cloudflare Pages (copied verbatim into dist/ by Vite).
+#
+# The app is a pure static site: no server, no cookies, no third-party scripts.
+# The only outbound connections are the one-time voice model download from
+# Hugging Face (huggingface.co redirects to *.hf.co for the actual bytes) and,
+# as a fallback path inside transformers.js, the onnxruntime wasm on jsdelivr.
+#
+# 'wasm-unsafe-eval' is required for onnxruntime-web (WebAssembly.instantiate).
+# 'unsafe-inline' in style-src is required for React inline style attributes
+# (progress bar widths); scripts remain strictly same-origin.
+# blob: in worker-src covers onnxruntime's pthread workers; blob: in media-src
+# covers the per-sentence WAV queue fed to the <audio> element.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdn.jsdelivr.net; connect-src 'self' https://huggingface.co https://*.hf.co https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+# Hashed build assets are immutable; index.html must always revalidate.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/index.html
+  Cache-Control: no-cache

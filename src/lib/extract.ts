@@ -33,7 +33,17 @@ export type ExtractResult = {
 
 export const ACCEPT = ".pdf,.md,.markdown,.txt,.docx,.pptx,.epub";
 
+// Everything is parsed in memory (and zip-based formats are fully inflated),
+// so an oversized or malicious file could exhaust the tab. Refuse early with a
+// clear message instead of crashing mid-extraction.
+export const MAX_FILE_MB = 250;
+
 export async function extractFile(file: File): Promise<ExtractResult> {
+  if (file.size > MAX_FILE_MB * 1024 * 1024) {
+    throw new Error(
+      `That file is ${Math.round(file.size / 1024 / 1024)} MB. The limit is ${MAX_FILE_MB} MB so the browser tab stays responsive.`,
+    );
+  }
   const name = file.name.toLowerCase();
   if (name.endsWith(".pdf")) return extractPdf(file);
   if (name.endsWith(".docx")) return extractDocx(file);
@@ -223,7 +233,9 @@ function looksLikeHeading(line: string): boolean {
 async function extractPdf(file: File): Promise<ExtractResult> {
   const pdfjsLib = await loadPdfjs();
   const data = await file.arrayBuffer();
-  const doc = await pdfjsLib.getDocument({ data }).promise;
+  // isEvalSupported: false keeps pdf.js from compiling font programs with
+  // new Function(); text extraction never needs it and CSP forbids eval.
+  const doc = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
   const pageTexts: string[] = [];
 
   // One bad page must not lose the rest of the document: extract per page,
