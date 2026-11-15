@@ -3,9 +3,14 @@ import type { Chunk, FromWorker, ToWorker } from "../lib/types";
 import { approxDownloadMB, type EnginePair } from "../lib/device";
 import { DEFAULT_VOICE } from "../lib/voices";
 import { sectionJump, type Segment } from "../lib/segment";
-import { minSpeakIndex, type Step } from "../lib/schedule";
+import { type Step } from "../lib/schedule";
 import type { ExportMode } from "../lib/types";
 import { requestPersistentStorage } from "../lib/store";
+
+const AHEAD_LOW = 40;
+const AHEAD_HIGH = 120;
+const KEEP_BEHIND = 40;
+const KEEP_AHEAD = 200;
 
 const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 
@@ -44,13 +49,16 @@ type Internal = {
   playingIndex: number;
   waitingFor: number | null;
   speed: number;
+  voice: string;
+  gen: { end: number; next: number } | null;
+  exporting: boolean;
 };
 
 export function useTts() {
   const workerRef = useRef<Worker | null>(null);
   const jobRef = useRef(0);
   const iRef = useRef<Internal | null>(null);
-  const apiRef = useRef<{ goToStep: (p: number) => void }>({ goToStep: () => {} });
+  const apiRef = useRef<{ goToStep: (p: number) => void; pump: () => void }>({ goToStep: () => {}, pump: () => {} });
   const attemptRef = useRef<EnginePair | null>(null);
   const triedFallbackRef = useRef(false);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,6 +117,9 @@ export function useTts() {
       playingIndex: -1,
       waitingFor: null,
       speed: 1,
+      voice: DEFAULT_VOICE,
+      gen: null,
+      exporting: false,
     };
     iRef.current = st;
 
@@ -136,7 +147,9 @@ export function useTts() {
     const playSeg = (index: number) => {
       const url = st.urls[index];
       st.playingIndex = index;
+      pump();
       if (!url) {
+        activeEl().pause();
         st.waitingFor = index;
         setBuffering(true);
         setIsPlaying(true);
@@ -146,7 +159,10 @@ export function useTts() {
       }
       st.waitingFor = null;
       setBuffering(false);
-      if (idleEl().src === url) st.active = st.active === 0 ? 1 : 0; // gapless flip
+      if (idleEl().src === url) {
+        activeEl().pause();
+        st.active = st.active === 0 ? 1 : 0; // gapless flip
+      }
       const el = activeEl();
       if (el.src !== url) el.src = url;
       el.playbackRate = st.speed;
@@ -178,7 +194,7 @@ export function useTts() {
       st.stepPtr = p;
       executeStep();
     };
-    apiRef.current = { goToStep };
+
 
     els.forEach((el) => {
       el.addEventListener("ended", () => {
@@ -190,6 +206,53 @@ export function useTts() {
       type: "module",
     });
     workerRef.current = worker;
+
+    const pump = () => {
+      if (st.count === 0 || st.exporting || st.schedule.length === 0) return;
+      const play = Math.max(0, st.playingIndex >= 0 ? st.playingIndex : 0);
+    
+      // Drop audio far from the playhead. Durations are kept for the clock.
+      const inUse = new Set(st.els.map((el) => el.src).filter(Boolean));
+      for (let i = 0; i < st.count; i++) {
+        const url = st.urls[i];
+        if (!url) continue;
+        if ((i < play - KEEP_BEHIND || i >= play + KEEP_AHEAD) && !inUse.has(url)) {
+          URL.revokeObjectURL(url);
+          st.urls[i] = undefined;
+        }
+      }
+    
+      // First missing index inside the low-water window.
+      let missing = -1;
+      const lowEnd = Math.min(st.count, play + AHEAD_LOW);
+      for (let i = play; i < lowEnd; i++) {
+        if (!st.urls[i]) {
+          missing = i;
+          break;
+        }
+      }
+      if (missing < 0) return; // enough is buffered
+    
+      // An active job that will deliver `missing` within two sentences is fine.
+      if (st.gen && missing >= st.gen.next && missing - st.gen.next <= 2 && missing < st.gen.end)
+        return;
+    
+      const end = Math.min(st.count, play + AHEAD_HIGH);
+      const jobId = ++jobRef.current;
+      st.gen = { end, next: missing };
+      setGenerating(true);
+      worker.postMessage({ type: "cancel" } satisfies ToWorker);
+      worker.postMessage({
+        type: "generate",
+        jobId,
+        sentences: st.spoken,
+        voice: st.voice,
+        startIndex: missing,
+        endIndex: end,
+        have: Array.from({ length: st.count }, (_, i) => !!st.urls[i]),
+      } satisfies ToWorker);
+    };
+    apiRef.current = { goToStep, pump };
 
     worker.addEventListener("message", (e: MessageEvent<FromWorker>) => {
       const msg = e.data;
@@ -235,11 +298,14 @@ export function useTts() {
               dtype: fb.dtype,
             } satisfies ToWorker);
           } else {
+            st.gen = null;
+            st.exporting = false;
             setError(msg.message);
             setPhase((p) => (p === "loading-model" ? "error" : p));
             setGenerating(false);
             setExporting(false);
             setExportProgress(null);
+            pump();
           }
           break;
         }
@@ -250,14 +316,18 @@ export function useTts() {
         case "export-done":
           if (msg.jobId !== jobRef.current) return;
           triggerDownload(msg.data, msg.mime, msg.filename);
+          if (msg.failed > 0) setNotice(`Export finished. ${msg.failed} sentence${msg.failed === 1 ? "" : "s"} could not be voiced and ${msg.failed === 1 ? "was" : "were"} replaced with a short pause.`);
           setExporting(false);
+          st.exporting = false;
           setExportProgress(null);
+          pump();
           break;
         case "chunk": {
           if (msg.jobId !== jobRef.current) return;
           const c: Chunk = msg.chunk;
           const url = URL.createObjectURL(new Blob([c.wav], { type: "audio/wav" }));
           st.urls[c.index] = url;
+          if (st.gen) st.gen.next = c.index + 1;
           st.durations[c.index] = c.duration;
           setDurations((prev) => {
             const copy = prev.slice();
@@ -266,6 +336,7 @@ export function useTts() {
           });
           if (st.waitingFor === c.index) playSeg(c.index);
           else preloadNext();
+          pump();
           break;
         }
         case "sentence-error":
@@ -274,10 +345,21 @@ export function useTts() {
           break;
         case "done":
           if (msg.jobId !== jobRef.current) return;
+          st.gen = null;
           setGenerating(false);
+          pump();
           break;
       }
     });
+
+    if (import.meta.env.DEV) {
+      (window as unknown as { __psyonvox?: unknown }).__psyonvox = {
+        buffered: () => st.urls.filter(Boolean).length,
+        durations: () => st.durations.slice(),
+        playing: () => st.playingIndex,
+        gen: () => st.gen,
+      };
+    }
 
     return () => {
       clearStallTimer();
@@ -328,7 +410,7 @@ export function useTts() {
       startStep = 0,
     ) => {
       const st = iRef.current;
-      if (!st || phase !== "ready" || segments.length === 0 || schedule.length === 0)
+      if (!st || st.exporting || phase !== "ready" || segments.length === 0 || schedule.length === 0)
         return;
       send({ type: "cancel" });
       st.els.forEach((el) => el.pause());
@@ -338,6 +420,8 @@ export function useTts() {
       st.count = segments.length;
       st.segments = segments;
       st.spoken = spoken;
+      st.voice = voiceId;
+      st.gen = null;
       st.schedule = schedule;
       st.stepPtr = startStep - 1;
       st.playingIndex = -1;
@@ -349,15 +433,7 @@ export function useTts() {
       setCurrentTime(0);
       setBuffering(true);
       setGenerating(true);
-      const jobId = ++jobRef.current;
-      const genStart = minSpeakIndex(schedule.slice(Math.max(0, startStep)));
-      send({
-        type: "generate",
-        jobId,
-        sentences: spoken,
-        voice: voiceId,
-        startIndex: genStart,
-      });
+      ++jobRef.current;
       apiRef.current.goToStep(Math.max(0, startStep));
     },
     [phase],
@@ -385,6 +461,7 @@ export function useTts() {
       st.segments = [];
       st.spoken = [];
       st.schedule = [];
+      st.gen = null;
       st.stepPtr = -1;
       st.playingIndex = -1;
       st.waitingFor = null;
@@ -479,8 +556,10 @@ export function useTts() {
     (voiceId: string) => {
       setVoice(voiceId);
       const st = iRef.current;
+      if (st) st.voice = voiceId;
       if (
         !st ||
+        st.exporting ||
         phase !== "ready" ||
         st.schedule.length === 0 ||
         st.spoken.length === 0 ||
@@ -491,6 +570,7 @@ export function useTts() {
       st.els.forEach((el) => el.pause());
       st.urls.forEach((u) => u && URL.revokeObjectURL(u));
       st.urls = new Array(st.count);
+      st.gen = null;
       st.durations = new Array(st.count);
       st.waitingFor = null;
       setDurations([]);
@@ -498,14 +578,7 @@ export function useTts() {
       setBuffering(true);
       setGenerating(true);
       const startStep = Math.min(st.stepPtr, st.schedule.length - 1);
-      const jobId = ++jobRef.current;
-      send({
-        type: "generate",
-        jobId,
-        sentences: st.spoken,
-        voice: voiceId,
-        startIndex: minSpeakIndex(st.schedule.slice(startStep)),
-      });
+      ++jobRef.current;
       apiRef.current.goToStep(startStep);
     },
     [phase],
@@ -527,8 +600,11 @@ export function useTts() {
 
   const cancelExport = useCallback(() => {
     send({ type: "cancel" }); // bumps the worker's activeJob; the export loop bails
+    const st = iRef.current;
+    if (st) st.exporting = false;
     setExporting(false);
     setExportProgress(null);
+    apiRef.current.pump();
   }, []);
 
   const exportAudio = useCallback(
@@ -536,6 +612,9 @@ export function useTts() {
       const st = iRef.current;
       if (!st || phase !== "ready" || spoken.length === 0 || exporting) return;
       send({ type: "cancel" });
+      st.exporting = true;
+      st.gen = null;
+      setGenerating(false);
       st.els.forEach((el) => el.pause());
       setIsPlaying(false);
       setExporting(true);
@@ -554,6 +633,35 @@ export function useTts() {
     },
     [phase, exporting],
   );
+
+  /** Apply new speech text mid-document: drop audio whose text changed. */
+  const updateSpoken = useCallback((spoken: string[]) => {
+    const st = iRef.current;
+    if (!st || st.count === 0 || spoken.length !== st.count) return;
+    if (st.exporting) { st.spoken = spoken; return; }
+    let changed = false;
+    const idle = st.els[st.active === 0 ? 1 : 0];
+    for (let i = 0; i < st.count; i++) {
+      if (spoken[i] === st.spoken[i]) continue;
+      changed = true;
+      if (i === st.playingIndex) continue; // let the current sentence finish
+      const url = st.urls[i];
+      if (url) {
+        if (idle.src === url) {
+          idle.removeAttribute("src");
+          idle.load();
+        }
+        URL.revokeObjectURL(url);
+        st.urls[i] = undefined;
+      }
+    }
+    st.spoken = spoken;
+    if (!changed) return;
+    jobRef.current++; // orphan chunks made from the old text
+    send({ type: "cancel" });
+    st.gen = null;
+    apiRef.current.pump();
+  }, []);
 
   // ---- Media Session ----
   useEffect(() => {
@@ -598,6 +706,7 @@ export function useTts() {
     clearError,
     loadModel,
     speak,
+    updateSpoken,
     exportAudio,
     cancelExport,
     stop,

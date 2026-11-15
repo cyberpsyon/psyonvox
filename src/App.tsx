@@ -155,6 +155,10 @@ export default function App() {
     () => segments.map((s) => toSpoken(s, dict, speechOpts, includeCode)),
     [segments, dict, speechOpts, includeCode],
   );
+  const { updateSpoken } = tts;
+  useEffect(() => {
+    updateSpoken(spoken);
+  }, [spoken, updateSpoken]);
   const schedule = useMemo(() => linearSchedule(segments.length), [segments.length]);
   const canPlay = tts.currentSentence >= 0 || tts.durations.some((d) => d != null);
 
@@ -237,6 +241,9 @@ export default function App() {
       setBookmarks([]);
       try {
         const [{ fileId: id, hash }, res] = await Promise.all([identity, extraction]);
+        if (res.blocks.length === 0 && !res.likelyScanned) {
+          throw new Error("No readable text was found in this document.");
+        }
         setDocText(res.text);
         setBlocks(res.blocks);
         setFileId(id);
@@ -244,9 +251,17 @@ export default function App() {
         setExtractNotices(res.notices ?? []);
         if (res.likelyScanned) setScanned(true);
         // Prior progress / bookmarks for this exact document.
+        const count = segment(res.blocks).length;
         const [progress, bms] = await Promise.all([getProgress(id), listBookmarks(id)]);
-        if (progress && progress.lastIndex > 0) setResumeInfo(progress);
-        setBookmarks(bms);
+        const stale = !!progress && progress.sentenceCount !== count;
+        if (progress && !stale && progress.lastIndex > 0) setResumeInfo(progress);
+        if (stale) {
+          setExtractNotices((n) => [
+            ...n,
+            "Your saved position for this document came from an older version and was reset.",
+          ]);
+        }
+        setBookmarks(bms.map((b) => ({ ...b, index: Math.min(b.index, Math.max(0, count - 1)) })));
       } catch (err) {
         setFileError((err as Error).message ?? "Could not read that document.");
         setDocText("");
@@ -743,7 +758,7 @@ export default function App() {
             >
               {tts.generating ? "Reading…" : "▶ Read aloud"}
             </button>
-            {resumeInfo && tts.phase === "ready" && !tts.generating && (
+            {resumeInfo && resumeInfo.lastIndex < segments.length && tts.phase === "ready" && !tts.generating && (
               <button
                 onClick={() =>
                   tts.speak(
@@ -826,7 +841,7 @@ export default function App() {
                       docTitle,
                     })
                   }
-                  disabled={tts.phase !== "ready" || tts.generating}
+                  disabled={tts.phase !== "ready"}
                   className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
                 >
                   Export
@@ -910,6 +925,10 @@ export default function App() {
               ))}
             </ul>
           </div>
+        )}
+
+        {tts.phase === "ready" && tts.notice && (
+          <p className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">{tts.notice}</p>
         )}
 
         {/* Sentences the TTS engine couldn't voice (replaced with silence) */}

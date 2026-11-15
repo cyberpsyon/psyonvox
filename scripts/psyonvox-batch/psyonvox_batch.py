@@ -25,11 +25,10 @@ from pathlib import Path
 SHARED_DICT = Path(__file__).resolve().parents[2] / "shared" / "pronunciations.json"
 
 ROMAN = {"II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV"}
+COMMON_CAPS = set("A I AM AN AS AT BE BY DO GO HE IF IN IS IT ME MY NO OF OK ON OR SO TO UP WE ALL AND ANY ARE BUT CAN DID FOR HAS HAD HOW ITS KEY MAY NEW NOT NOW ONE OUR OUT SEE THE TIP TWO USE WAS WHO WHY YES YOU ALSO DATA DOES DONE EACH FROM GOAL HAVE INTO MORE MUST NEED NOTE ONLY OPEN OVER PART PLAN READ RISK ROLE RULE SAME STEP STOP TASK TEST THAN THAT THEM THEN THIS USER WARN WHAT WHEN WILL WITH YOUR ABOUT AFTER AUDIT EVERY FIRST NEVER OTHER ROLES RULES SCOPE SHALL TABLE TERMS THESE THOSE TITLE UNDER USERS WHERE WHICH WHILE".split())
 URL_RE = re.compile(r"\b(?:https?://|www\.)\S+", re.I)
 BRACKET_CITATION_RE = re.compile(r"\[\s*\d+(?:\s*[-,]\s*\d+)*\s*\]")
-PAREN_CITATION_RE = re.compile(
-    r"\((?:[A-Z][A-Za-z'-]+(?:\s+(?:et al\.?|and|&)\s+[A-Z][A-Za-z'-]+)*,?\s+)?\d{4}[a-z]?\)"
-)
+PAREN_CITATION_RE = re.compile(r"\((?:[A-Z][A-Za-z'’-]+(?:\s+(?:and|&)\s+[A-Z][A-Za-z'’-]+)*(?:\s+et al\.?)?,?\s+)\d{4}[a-z]?\)")
 FOOTNOTE_MD_RE = re.compile(r"\[\^\w+\]")
 ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,4}\b")
 
@@ -39,6 +38,13 @@ def load_dict() -> dict:
         return json.loads(SHARED_DICT.read_text(encoding="utf-8"))
     print(f"warning: {SHARED_DICT} not found; pronunciation dictionary disabled")
     return {"patterns": [], "terms": {}}
+
+
+def is_shouted(text: str) -> bool:
+    if re.search(r"[a-z]", text):
+        return False
+    words = re.findall(r"[A-Z][A-Z'’-]*", text)
+    return len(words) >= 3 or any(len(w) >= 6 for w in words)
 
 
 def normalize_for_speech(text: str, d: dict, strip_junk: bool, spell: bool) -> str:
@@ -60,8 +66,8 @@ def normalize_for_speech(text: str, d: dict, strip_junk: bool, spell: bool) -> s
         lookup = {k.upper(): terms[k] for k in keys}
         pattern = r"\b(" + "|".join(re.escape(k) for k in keys) + r")\b"
         t = re.sub(pattern, lambda m: lookup.get(m.group(0).upper(), m.group(0)), t, flags=re.I)
-    if spell:
-        t = ACRONYM_RE.sub(lambda m: m.group(0) if m.group(0) in ROMAN else "-".join(m.group(0)), t)
+    if spell and not is_shouted(t):
+        t = ACRONYM_RE.sub(lambda m: m.group(0) if m.group(0) in ROMAN or m.group(0) in COMMON_CAPS else "-".join(m.group(0)), t)
     return re.sub(r"\s{2,}", " ", t).strip()
 
 

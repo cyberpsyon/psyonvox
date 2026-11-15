@@ -178,7 +178,7 @@ export function PlayerBar({
               </button>
             ))}
           </div>
-          <div className="flex min-w-[120px] flex-1 items-center gap-2">
+          <div className="flex min-w-[200px] flex-1 items-center gap-2">
             <input
               type="range"
               min={0.5}
@@ -186,11 +186,11 @@ export function PlayerBar({
               step={0.05}
               value={speed}
               onChange={(e) => onSpeed(Number(e.target.value))}
-              className="flex-1"
+              className="min-w-0 flex-1"
               aria-label="Playback speed (fine adjust)"
               title="Fine-adjust speed"
             />
-            <span className="w-12 text-right font-mono text-xs text-muted">
+            <span className="w-12 shrink-0 text-right font-mono text-xs text-muted">
               {speed.toFixed(2)}×
             </span>
           </div>
@@ -232,12 +232,12 @@ export function PlayerBar({
             </span>
           )}
           <span aria-live="polite" className="inline-block w-[11ch] text-right">
-            {generating
-              ? "generating…"
-              : buffering
-                ? "buffering…"
-                : isPlaying
-                  ? "playing"
+            {buffering
+              ? "buffering…"
+              : isPlaying
+                ? "playing"
+                : generating
+                  ? "generating…"
                   : canPlay
                     ? "paused"
                     : "idle"}

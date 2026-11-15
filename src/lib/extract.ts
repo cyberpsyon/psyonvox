@@ -50,20 +50,24 @@ export async function extractFile(file: File): Promise<ExtractResult> {
   if (name.endsWith(".pptx")) return extractPptx(file);
   if (name.endsWith(".epub")) return extractEpub(file);
   if (name.endsWith(".md") || name.endsWith(".markdown")) {
-    const blocks = await markdownBlocks(await file.text());
+    const blocks = await markdownBlocks(await file.text(), { indentedCodeAsText: false });
     return { blocks, text: flatten(blocks), kind: "markdown" };
   }
   const blocks = plainBlocks(cleanText(await file.text()));
   return { blocks, text: flatten(blocks), kind: "text" };
 }
 
-// Lines that strongly suggest markdown: headings, fences, lists, quotes.
-const MD_HINT_RE = /^(#{1,6}\s|```|[-*+]\s\S|\d+\.\s\S|>\s)/m;
+/** Pasted text is treated as markdown only on clear evidence. */
+function looksLikeMarkdown(raw: string): boolean {
+  if (/^(#{1,6}\s+\S|```)/m.test(raw)) return true;
+  const listy = raw.match(/^(?:[-*+]\s\S|\d+\.\s\S|>\s)/gm) ?? [];
+  return listy.length >= 3;
+}
 
 /** Pasted (or otherwise raw) text: parse as markdown when it looks like it. */
 export async function extractText(raw: string): Promise<ExtractResult> {
-  if (MD_HINT_RE.test(raw)) {
-    const blocks = await markdownBlocks(raw);
+  if (looksLikeMarkdown(raw)) {
+    const blocks = await markdownBlocks(raw, { indentedCodeAsText: true });
     return { blocks, text: flatten(blocks), kind: "markdown" };
   }
   const blocks = plainBlocks(cleanText(raw));
@@ -116,28 +120,102 @@ function slideNum(name: string): number {
   return Number(name.match(/slide(\d+)\.xml$/)?.[1] ?? 0);
 }
 
+const HTML_SKIP = new Set(["script", "style", "head", "svg", "math", "nav", "template", "noscript"]);
+const HTML_BLOCK = new Set([
+  "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "div", "section",
+  "article", "aside", "header", "footer", "main", "ul", "ol", "dl", "dt", "dd",
+  "table", "thead", "tbody", "tr", "td", "th", "figure", "figcaption", "pre",
+  "body", "html", "br", "hr",
+]);
+
+const tagOf = (el: Element) => el.localName.toLowerCase();
+
+function hasBlockDescendant(el: Element): boolean {
+  for (const d of Array.from(el.querySelectorAll("*"))) {
+    if (HTML_BLOCK.has(tagOf(d))) return true;
+  }
+  return false;
+}
+
+/** Flatten an HTML/XHTML subtree into reading blocks. Every text node is emitted once. */
+export function htmlBlocks(root: Element): Block[] {
+  const blocks: Block[] = [];
+  const inlineText = (el: Element): string => {
+    if (HTML_SKIP.has(tagOf(el))) return "";
+    return Array.from(el.childNodes).map((node) =>
+      node.nodeType === 3 ? node.textContent ?? "" : node.nodeType === 1 ? inlineText(node as Element) : "",
+    ).join("");
+  };
+  const push = (text: string, tag: string) => {
+    const t = text.replace(/\s+/g, " ").trim();
+    if (t) blocks.push({ kind: /^h[1-6]$/.test(tag) ? "heading" : "text", text: t });
+  };
+  const walk = (el: Element) => {
+    const tag = tagOf(el);
+    if (HTML_SKIP.has(tag)) return;
+    if (!hasBlockDescendant(el)) {
+      push(inlineText(el), tag);
+      return;
+    }
+    let inline = "";
+    const flush = () => {
+      push(inline, tag);
+      inline = "";
+    };
+    for (const node of Array.from(el.childNodes)) {
+      if (node.nodeType === 3) {
+        inline += node.textContent ?? "";
+      } else if (node.nodeType === 1) {
+        const child = node as Element;
+        const ctag = tagOf(child);
+        if (HTML_SKIP.has(ctag)) continue;
+        if (HTML_BLOCK.has(ctag) || hasBlockDescendant(child)) {
+          flush();
+          walk(child);
+        } else {
+          inline += inlineText(child);
+        }
+      }
+    }
+    flush();
+  };
+  walk(root);
+  return blocks;
+}
+
 // ---------- EPUB ----------
 async function extractEpub(file: File): Promise<ExtractResult> {
   // epubjs types are loose; treat the module as dynamic.
   const mod = (await import("epubjs")) as unknown as { default: (input: ArrayBuffer) => EpubBook };
   const book = mod.default(await file.arrayBuffer());
-  await book.ready;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      book.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("This EPUB could not be opened. It may be damaged or DRM-protected.")), 30000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
   const blocks: Block[] = [];
   let skipped = 0;
   for (const item of book.spine.spineItems) {
     try {
-      const doc: Document = await item.load(book.load.bind(book));
-      for (const el of Array.from(doc.body?.querySelectorAll("h1,h2,h3,h4,p,li") ?? [])) {
-        const t = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-        if (!t) continue;
-        blocks.push({ kind: /^h[1-4]$/i.test(el.tagName) ? "heading" : "text", text: t });
-      }
+      const loaded = await item.load(book.load.bind(book));
+      const root: Element | null =
+        "body" in loaded && loaded.body
+          ? loaded.body
+          : ((loaded as Element).querySelector?.("body") ?? (loaded as Element));
+      if (root) blocks.push(...htmlBlocks(root));
     } catch {
       skipped++; // skip an unreadable section rather than fail the whole book
     } finally {
       item.unload?.();
     }
   }
+  try { book.destroy?.(); } catch { /* extraction already complete */ }
   const notices =
     skipped > 0
       ? [`${skipped} book section${skipped === 1 ? "" : "s"} could not be read and ${skipped === 1 ? "was" : "were"} skipped.`]
@@ -149,9 +227,10 @@ type EpubBook = {
   ready: Promise<unknown>;
   load: (path: string) => unknown;
   spine: { spineItems: EpubItem[] };
+  destroy?: () => void;
 };
 type EpubItem = {
-  load: (fn: (path: string) => unknown) => Promise<Document>;
+  load: (fn: (path: string) => unknown) => Promise<Document | Element>;
   unload?: () => void;
 };
 
@@ -160,7 +239,7 @@ function flatten(blocks: Block[]): string {
 }
 
 // ---------- Markdown: use the real token structure ----------
-async function markdownBlocks(md: string): Promise<Block[]> {
+export async function markdownBlocks(md: string, opts: { indentedCodeAsText: boolean }): Promise<Block[]> {
   const { marked } = await import("marked");
   const tokens = marked.lexer(md);
   const blocks: Block[] = [];
@@ -177,7 +256,8 @@ async function markdownBlocks(md: string): Promise<Block[]> {
           if ("text" in t && t.text) blocks.push({ kind: "text", text: cleanInline(t.text) });
           break;
         case "code":
-          blocks.push({ kind: "code", text: t.text });
+          if (opts.indentedCodeAsText && t.codeBlockStyle === "indented") blocks.push(...plainBlocks(cleanText(t.text)));
+          else blocks.push({ kind: "code", text: t.text });
           break;
         case "table":
           blocks.push({ kind: "table", text: t.raw });
@@ -187,10 +267,22 @@ async function markdownBlocks(md: string): Promise<Block[]> {
           break;
         case "list":
           for (const item of t.items) {
-            blocks.push({ kind: "text", text: cleanInline(item.text) });
+            walk(item.tokens);
           }
           break;
+        case "html": {
+          const text = cleanInline(t.text.replace(/<[^>]+>/g, " "));
+          if (text) blocks.push({ kind: "text", text });
+          break;
+        }
+        case "space":
+        case "hr":
+        case "def":
+          break;
         default:
+          if ("text" in t && typeof t.text === "string" && t.text.trim()) {
+            blocks.push({ kind: "text", text: cleanInline(t.text) });
+          }
           break;
       }
     }
@@ -199,34 +291,51 @@ async function markdownBlocks(md: string): Promise<Block[]> {
   return blocks;
 }
 
-function cleanInline(s: string): string {
+export function cleanInline(s: string): string {
   return s
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // images -> alt text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // links -> label
     .replace(/`([^`]+)`/g, "$1") // inline code
-    .replace(/\*\*|__|\*|_/g, "") // emphasis marks
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") // links -> label
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2") // strong
+    .replace(/(^|[\s(["'])([*_])(?=\S)(.+?)(?<=\S)\2(?=[\s)\].,;:!?"']|$)/g, "$1$3") // emphasis
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1") // strikethrough
     .replace(/\s+/g, " ")
     .trim();
 }
 
 // ---------- Plain text / PDF-derived text: heuristic headings ----------
-function plainBlocks(text: string): Block[] {
-  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
-  const blocks: Block[] = [];
-  for (const line of lines) {
-    if (looksLikeHeading(line)) blocks.push({ kind: "heading", text: line });
-    else blocks.push({ kind: "text", text: line });
-  }
-  return blocks;
+const BULLET_RE = /^(?:[-*+•·▪◦‣]|\d+[.)]|[a-z][.)]|\([a-z0-9]+\))\s/i;
+
+/** A short line that could be a heading, judged on its own. */
+function headingCandidate(line: string): boolean {
+  if (line.length > 64 || /[.!?,;:]$/.test(line)) return false;
+  if (!/[A-Za-z]/.test(line)) return false;
+  const words = line.split(/\s+/);
+  if (words.length > 10) return false;
+  if (/^\d+(\.\d+)*\s+[A-Z]/.test(line)) return true; // "1.2 Access Control"
+  if (BULLET_RE.test(line)) return false;
+  if (line === line.toUpperCase()) return true; // ALL CAPS
+  if (words.length > 8 || !/^[A-Z0-9"“(]/.test(line)) return false;
+  // Title Case: most significant words capitalized.
+  const big = words.filter((w) => w.replace(/[^A-Za-z]/g, "").length > 3);
+  if (big.length === 0) return words.length <= 3;
+  const capped = big.filter((w) => /^[^A-Za-z]*[A-Z]/.test(w)).length;
+  return capped / big.length >= 0.6;
 }
 
-function looksLikeHeading(line: string): boolean {
-  if (line.length > 64 || /[.!?]$/.test(line)) return false;
-  if (!/[A-Za-z]/.test(line)) return false;
-  const words = line.split(/\s+/).length;
-  if (words > 10) return false;
-  if (/^\d+(\.\d+)*\s+\S/.test(line)) return true; // "1.2 Access Control"
-  if (line === line.toUpperCase()) return true; // ALL CAPS
-  return words <= 8;
+export function plainBlocks(text: string): Block[] {
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const cand = lines.map(headingCandidate);
+  return lines.map((line, i) => {
+    // A heading introduces body text. A candidate inside a run of other
+    // short candidates is a list, not a heading. Numbered and ALL CAPS
+    // headings are exempt from the run rule.
+    const strong = /^\d+(\.\d+)*\s+[A-Z]/.test(line) || line === line.toUpperCase();
+    const inRun = (cand[i - 1] ?? false) || (cand[i + 1] ?? false);
+    const hasBodyAfter = i + 1 < lines.length;
+    const heading = cand[i] && hasBodyAfter && (strong || !inRun);
+    return { kind: heading ? "heading" : "text", text: line };
+  });
 }
 
 // ---------- PDF ----------
@@ -254,6 +363,7 @@ async function extractPdf(file: File): Promise<ExtractResult> {
           x: i.transform[4],
           y: i.transform[5],
           w: i.width,
+          h: i.height || Math.abs(i.transform[3]) || 10,
           str: i.str,
         }));
       if (items.length === 0) {
@@ -289,7 +399,7 @@ async function extractPdf(file: File): Promise<ExtractResult> {
   };
 }
 
-type PdfItem = { x: number; y: number; w: number; str: string };
+export type PdfItem = { x: number; y: number; w: number; h: number; str: string };
 
 /**
  * Detect a two-column layout and read left column fully before the right.
@@ -321,8 +431,25 @@ function readColumns(items: PdfItem[], pageWidth: number): string {
   return `${linesToText(leftItems)}\n${linesToText(rightItems)}`;
 }
 
+function joinLineParts(parts: PdfItem[]): string {
+  const sorted = [...parts].sort((a, b) => a.x - b.x);
+  let out = "";
+  let prev: PdfItem | null = null;
+  for (const p of sorted) {
+    if (prev) {
+      const gap = p.x - (prev.x + prev.w);
+      const h = Math.max(prev.h, p.h) || 10;
+      // A visible gap between runs is a word space unless one already exists.
+      if (gap > h * 0.15 && !/\s$/.test(out) && !/^\s/.test(p.str)) out += " ";
+    }
+    out += p.str;
+    prev = p;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
 /** Group items into visual lines by y, order top-to-bottom, left-to-right. */
-function linesToText(items: PdfItem[]): string {
+export function linesToText(items: PdfItem[]): string {
   const lines: { y: number; parts: PdfItem[] }[] = [];
   for (const it of items) {
     const line = lines.find((l) => Math.abs(l.y - it.y) < 3);
@@ -331,13 +458,7 @@ function linesToText(items: PdfItem[]): string {
   }
   lines.sort((a, b) => b.y - a.y);
   return lines
-    .map((l) =>
-      l.parts
-        .sort((a, b) => a.x - b.x)
-        .map((p) => p.str)
-        .join("")
-        .trim(),
-    )
+    .map((l) => joinLineParts(l.parts))
     .filter(Boolean)
     .join("\n");
 }

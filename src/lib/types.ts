@@ -26,6 +26,8 @@ export type ToWorker =
       voice: string;
       /** Generate starting from this index (buffer-ahead / resume). */
       startIndex: number;
+      endIndex: number; /** exclusive */
+      have: boolean[]; /** indices that already have audio and are skipped */
     }
   | {
       type: "export";
@@ -53,6 +55,7 @@ export type FromWorker =
   | { type: "export-progress"; jobId: number; done: number; total: number }
   | {
       type: "export-done";
+      failed: number;
       jobId: number;
       data: ArrayBuffer;
       mime: string;

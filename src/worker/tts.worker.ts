@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { KokoroTTS } from "kokoro-js";
 import JSZip from "jszip";
+import { chunkLong } from "../lib/segment";
 import type { FromWorker, ToWorker } from "../lib/types";
 import { encodeWav16 } from "./wav";
 import { buildChapterTag, concat, Mp3Writer, type Chapter } from "./mp3";
@@ -47,53 +48,77 @@ async function ensureModel(msg: Extract<ToWorker, { type: "init" }>) {
   }
 }
 
+const SR = 24000;
+const MODEL_MAX_CHARS = 300;
+const silence = (seconds: number) => new Float32Array(Math.round(SR * seconds));
+
+/**
+ * Synthesize one segment. Long text is split into model-sized pieces and the
+ * audio concatenated, so one segment always maps to one chunk and nothing is
+ * truncated. Never throws: a failed piece becomes a short silence.
+ */
+async function synth(
+  text: string,
+  voice: string,
+): Promise<{ samples: Float32Array; failed: boolean }> {
+  const pieces = chunkLong(text.trim(), MODEL_MAX_CHARS).filter((p) => /[\p{L}\p{N}]/u.test(p));
+  if (pieces.length === 0) return { samples: silence(0.15), failed: false };
+  const parts: Float32Array[] = [];
+  let failed = false;
+  for (const piece of pieces) {
+    try {
+      // Voice id is validated in the UI; cast past the narrow keyof-VOICES type.
+      const audio = await tts!.generate(piece, { voice: voice as never });
+      if (audio.audio && audio.audio.length > 0) parts.push(audio.audio);
+      else { failed = true; parts.push(silence(0.3)); }
+    } catch {
+      failed = true;
+      parts.push(silence(0.3));
+    }
+  }
+  if (parts.length === 0) return { samples: silence(0.3), failed: true };
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const samples = new Float32Array(total);
+  let off = 0;
+  for (const p of parts) {
+    samples.set(p, off);
+    off += p.length;
+  }
+  return { samples, failed };
+}
+
 async function generate(msg: Extract<ToWorker, { type: "generate" }>) {
   if (!tts) {
     post({ type: "error", message: "Model not loaded yet." });
     return;
   }
   const myJob = ++activeJob;
-  const { sentences, startIndex } = msg;
+  const { sentences, startIndex, endIndex, have } = msg;
   // One generate() per sentence keeps a stable 1:1 index mapping to the
   // pre-split display, which powers exact highlighting, resume, and sections.
   // A single bad sentence must never halt the rest of the document: it gets a
   // short silent placeholder so the playback queue keeps flowing, and the UI
   // is told which indices were skipped.
-  for (let i = startIndex; i < sentences.length; i++) {
+  for (let i = startIndex; i < Math.min(endIndex, sentences.length); i++) {
+    if (have[i]) continue;
     if (myJob !== activeJob) return; // cancelled / superseded
     const text = sentences[i];
-    let samples: Float32Array | null = null;
-    let rate = SR;
-    try {
-      // Voice id is validated in the UI; cast past the narrow keyof-VOICES type.
-      const audio = await tts.generate(text, { voice: msg.voice as never });
-      if (audio.audio && audio.audio.length > 0) {
-        samples = audio.audio;
-        rate = audio.sampling_rate;
-      }
-    } catch {
-      samples = null;
-    }
+    const { samples, failed } = await synth(text, msg.voice);
     if (myJob !== activeJob) return;
-    const failed = samples === null;
-    if (failed) {
-      samples = new Float32Array(Math.round(SR * 0.3)); // 0.3s of silence
-      rate = SR;
-    }
     // Re-encode to 16-bit PCM (see wav.ts) — kokoro's float WAV is unreliable
     // in the browser <audio> element.
-    const wav = encodeWav16(samples!, rate);
-    const duration = samples!.length / rate;
+    const wav = encodeWav16(samples, SR);
+    const duration = samples.length / SR;
     post(
       { type: "chunk", jobId: msg.jobId, chunk: { index: i, text, wav, duration } },
       [wav],
     );
     if (failed) post({ type: "sentence-error", jobId: msg.jobId, index: i });
+    // Let queued cancel and seek messages run before starting another sentence.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
   if (myJob === activeJob) post({ type: "done", jobId: msg.jobId });
 }
-
-const SR = 24000;
 
 function safeName(s: string): string {
   return (s || "psyonvox").replace(/[/\\?%*:|"<>]/g, "-").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -123,7 +148,8 @@ async function exportAudio(msg: Extract<ToWorker, { type: "export" }>) {
   const myJob = ++activeJob;
   const { sentences, voice, bitrate, mode, sections, docTitle } = msg;
   const total = sentences.length;
-  const gen = (i: number) => tts!.generate(sentences[i], { voice: voice as never });
+  let failedCount = 0;
+  const gen = async (i: number) => { const r = await synth(sentences[i], voice); if (r.failed) failedCount++; return r.samples; };
 
   try {
     if (mode === "zip") {
@@ -135,14 +161,15 @@ async function exportAudio(msg: Extract<ToWorker, { type: "export" }>) {
         const writer = new Mp3Writer(SR, bitrate);
         for (let i = start; i < end; i++) {
           if (myJob !== activeJob) return;
-          writer.add((await gen(i)).audio);
+          writer.add(await gen(i));
           post({ type: "export-progress", jobId: msg.jobId, done: ++done, total });
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
         zip.file(`${String(s + 1).padStart(2, "0")} ${safeName(title)}.mp3`, writer.finish());
       }
       const data = (await zip.generateAsync({ type: "arraybuffer" })) as ArrayBuffer;
       post(
-        { type: "export-done", jobId: msg.jobId, data, mime: "application/zip", filename: `${safeName(docTitle)}.zip` },
+        { type: "export-done", jobId: msg.jobId, failed: failedCount, data, mime: "application/zip", filename: `${safeName(docTitle)}.zip` },
         [data],
       );
       return;
@@ -162,8 +189,9 @@ async function exportAudio(msg: Extract<ToWorker, { type: "export" }>) {
         chapStartMs = nowMs;
         chapTitle = sectionAt.get(i)!;
       }
-      writer.add((await gen(i)).audio);
+      writer.add(await gen(i));
       post({ type: "export-progress", jobId: msg.jobId, done: i + 1, total });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     const mp3 = writer.finish();
     let out = mp3;
@@ -176,7 +204,7 @@ async function exportAudio(msg: Extract<ToWorker, { type: "export" }>) {
       out.byteOffset + out.byteLength,
     ) as ArrayBuffer;
     post(
-      { type: "export-done", jobId: msg.jobId, data, mime: "audio/mpeg", filename: `${safeName(docTitle)}.mp3` },
+      { type: "export-done", jobId: msg.jobId, failed: failedCount, data, mime: "audio/mpeg", filename: `${safeName(docTitle)}.mp3` },
       [data],
     );
   } catch (err) {

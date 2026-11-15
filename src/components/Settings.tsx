@@ -86,7 +86,7 @@ export function Settings({
           <div className="grid gap-3 sm:grid-cols-3">
             <Toggle
               label="Skip junk"
-              hint="URLs, inline citations, footnote markers"
+              hint="URLs, citations like [12] or (Smith, 2020), footnote markers"
               checked={opts.stripJunk}
               onChange={(v) => onOpts({ ...opts, stripJunk: v })}
             />

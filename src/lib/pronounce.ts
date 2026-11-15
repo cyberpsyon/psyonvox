@@ -33,7 +33,7 @@ export function baseDict(): Dict {
 
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 const BRACKET_CITATION_RE = /\[\s*\d+(?:\s*[-,]\s*\d+)*\s*\]/g; // [12], [3-5], [1,2]
-const PAREN_CITATION_RE = /\((?:[A-Z][A-Za-z'-]+(?:\s+(?:et al\.?|and|&)\s+[A-Z][A-Za-z'-]+)*,?\s+)?\d{4}[a-z]?\)/g; // (Smith, 2020)
+const PAREN_CITATION_RE = /\((?:[A-Z][A-Za-z'’-]+(?:\s+(?:and|&)\s+[A-Z][A-Za-z'’-]+)*(?:\s+et al\.?)?,?\s+)\d{4}[a-z]?\)/g; // (Smith, 2020), (Lee et al., 2021)
 const FOOTNOTE_MD_RE = /\[\^\w+\]/g; // [^1]
 const SUPERSCRIPT_RE = /[¹²³⁰-⁹]+/g; // ¹²³ …
 
@@ -72,10 +72,34 @@ const ROMAN = new Set([
   "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV",
 ]);
 
+// Ordinary words often written in capitals for emphasis or in headings.
+const COMMON_CAPS = new Set([
+  "A", "I", "AM", "AN", "AS", "AT", "BE", "BY", "DO", "GO", "HE", "IF", "IN",
+  "IS", "IT", "ME", "MY", "NO", "OF", "OK", "ON", "OR", "SO", "TO", "UP", "WE",
+  "ALL", "AND", "ANY", "ARE", "BUT", "CAN", "DID", "FOR", "HAS", "HAD", "HOW",
+  "ITS", "KEY", "MAY", "NEW", "NOT", "NOW", "ONE", "OUR", "OUT", "SEE", "THE",
+  "TIP", "TWO", "USE", "WAS", "WHO", "WHY", "YES", "YOU", "ALSO", "DATA",
+  "DOES", "DONE", "EACH", "FROM", "GOAL", "HAVE", "INTO", "MORE", "MUST",
+  "NEED", "NOTE", "ONLY", "OPEN", "OVER", "PART", "PLAN", "READ", "RISK",
+  "ROLE", "RULE", "SAME", "STEP", "STOP", "TASK", "TEST", "THAN", "THAT",
+  "THEM", "THEN", "THIS", "USER", "WARN", "WHAT", "WHEN", "WILL", "WITH",
+  "YOUR", "ABOUT", "AFTER", "AUDIT", "EVERY", "FIRST", "NEVER", "OTHER",
+  "ROLES", "RULES", "SCOPE", "SHALL", "TABLE", "TERMS", "THESE", "THOSE",
+  "TITLE", "UNDER", "USERS", "WHERE", "WHICH", "WHILE",
+]);
+
+/** True for text written entirely in capitals (a shouted heading, not acronyms). */
+function isShouted(text: string): boolean {
+  if (/[a-z]/.test(text)) return false;
+  const words = text.match(/[A-Z][A-Z'’-]*/g) ?? [];
+  return words.length >= 3 || words.some((w) => w.length >= 6);
+}
+
 /** Spell out remaining unknown all-caps acronyms: GRC -> "G-R-C". */
 function spellAcronyms(text: string): string {
+  if (isShouted(text)) return text;
   return text.replace(/\b[A-Z][A-Z0-9]{1,4}\b/g, (m) =>
-    ROMAN.has(m) ? m : m.split("").join("-"),
+    ROMAN.has(m) || COMMON_CAPS.has(m) ? m : m.split("").join("-"),
   );
 }
 
