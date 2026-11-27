@@ -71,7 +71,7 @@ export function FocusView({
       role="dialog"
       aria-modal="true"
       aria-label="Focus mode"
-      className="pv-fade-in fixed inset-0 z-[15] flex flex-col bg-bg/[.97] backdrop-blur"
+      className="pv-fade-in fixed inset-0 z-[15] flex flex-col bg-bg"
     >
       <div className="flex items-center justify-between gap-3 px-6 py-4">
         <span className="truncate font-mono text-xs uppercase tracking-widest text-muted">
