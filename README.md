@@ -28,8 +28,13 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
   click-any-sentence, resume + bookmarks + recent files, and Media Session
   (lock-screen / headphone) controls.
 - **Keyboard shortcuts.** `Space` play/pause, `←`/`→` previous/next sentence,
-  `[`/`]` previous/next section, `R` rewind 10 s, `B` bookmark, `?` shows the
-  full list.
+  `[`/`]` previous/next section, `R` rewind 10 s, `B` bookmark, `F` focus mode,
+  `M` document map, `?` shows the full list.
+- **Focus mode and document map.** Focus mode shows the current sentence large
+  and centered with the estimated word highlight, neighbours faded around it.
+  The document map shows every sentence as a tile (heard, current, bookmarked,
+  skipped) and jumps playback to any tile you click. A live engine orb shows
+  whether the voice model is loading, ready, generating, or speaking.
 - **Text intelligence.** Shared pronunciation dictionary (NIST, ISO, CVE, SIEM,
   and more), user-extendable in Settings; junk-skipping (URLs, citations,
   footnotes); acronym spell-out; code/table blocks announced and skipped (or

@@ -55,6 +55,89 @@ input[type="range"]::-moz-range-thumb {
   border-radius: 4px;
 }
 
+/* ---- Engine orb (src/components/EngineOrb.tsx) ---- */
+.pv-orb-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+.pv-orb {
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 34% 30%, #b8ffe6 0%, #3ddc97 14%, #25c2a0 34%, #0f5c55 62%, #0a1a26 88%);
+  box-shadow: 0 0 24px rgba(37, 194, 160, 0.35), inset -4px -6px 12px rgba(10, 18, 32, 0.6);
+  transition: filter 0.4s ease;
+}
+.pv-orb-swirl {
+  position: absolute;
+  inset: -20%;
+  background: conic-gradient(from 0deg, transparent 0deg, rgba(230, 237, 245, 0.3) 40deg, transparent 90deg, rgba(61, 220, 151, 0.35) 200deg, transparent 260deg);
+  filter: blur(6px);
+  mix-blend-mode: screen;
+  animation: pv-spin 14s linear infinite;
+}
+.pv-orb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+}
+.pv-orb-ring--spin { animation: pv-spin 1.2s linear infinite; }
+.pv-orb-halo {
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  border: 1px solid #3ddc97;
+  animation: pv-halo 1.8s ease-out infinite;
+}
+.pv-orb--off .pv-orb { filter: saturate(0.15) brightness(0.55); box-shadow: none; }
+.pv-orb--off .pv-orb-swirl { animation: none; }
+.pv-orb--error .pv-orb { filter: hue-rotate(150deg) saturate(0.8) brightness(0.8); }
+.pv-orb--ready .pv-orb { animation: pv-breathe 5s ease-in-out infinite; }
+.pv-orb--loading .pv-orb { animation: pv-breathe 2.4s ease-in-out infinite; filter: brightness(0.85); }
+.pv-orb--buffering .pv-orb { animation: pv-breathe 1.2s ease-in-out infinite; }
+.pv-orb--speaking .pv-orb { animation: pv-talk 1.4s ease-in-out infinite; }
+.pv-orb--speaking .pv-orb-swirl { animation-duration: 5s; }
+
+@keyframes pv-spin { to { transform: rotate(360deg); } }
+@keyframes pv-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+@keyframes pv-talk {
+  0%, 100% { transform: scale(1); }
+  20% { transform: scale(1.07); }
+  45% { transform: scale(0.97); }
+  70% { transform: scale(1.04); }
+}
+@keyframes pv-halo { 0% { transform: scale(0.95); opacity: 0.6; } 100% { transform: scale(1.5); opacity: 0; } }
+
+/* ---- Document map tiles (src/components/DocMap.tsx) ---- */
+.pv-tile {
+  aspect-ratio: 1;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color 0.3s ease;
+}
+.pv-tile:hover { outline: 2px solid #e6edf5; outline-offset: 1px; }
+.pv-tile--todo { background: #1a2540; }
+.pv-tile--heard { background: #1e6f60; }
+.pv-tile--skip { background: #141c2e; border: 1px dashed #3a4761; }
+.pv-tile--now { background: #3ddc97; animation: pv-tile-pulse 1.3s ease-in-out infinite; }
+.pv-tile--bm { box-shadow: inset 0 0 0 2px #e6edf5; }
+@keyframes pv-tile-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(61, 220, 151, 0.7); }
+  50% { box-shadow: 0 0 10px 2px rgba(61, 220, 151, 0.55); }
+}
+
+/* ---- Entrances ---- */
+.pv-fade-in { animation: pv-fade-in 0.35s ease both; }
+.pv-rise { animation: pv-rise 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes pv-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pv-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.001ms !important;

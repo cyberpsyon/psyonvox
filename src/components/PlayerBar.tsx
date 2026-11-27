@@ -1,4 +1,5 @@
 import { VoicePicker } from "./VoicePicker";
+import { EngineOrb, type OrbState } from "./EngineOrb";
 
 function Icon({ path }: { path: string }) {
   return (
@@ -53,6 +54,10 @@ export function PlayerBar({
   onSpeed,
   onVoice,
   onHelp,
+  orbState,
+  orbProgress,
+  focusOn,
+  onFocusToggle,
 }: {
   isPlaying: boolean;
   buffering: boolean;
@@ -77,6 +82,10 @@ export function PlayerBar({
   onVoice: (id: string) => void;
   /** Opens the keyboard-shortcut list. */
   onHelp: () => void;
+  orbState: OrbState;
+  orbProgress?: number;
+  focusOn: boolean;
+  onFocusToggle: () => void;
 }) {
   const pct =
     total > 0 && currentSentence >= 0
@@ -87,7 +96,8 @@ export function PlayerBar({
   const wallElapsed = elapsedSec / speed;
   const wallRemaining = Math.max(0, totalSec - elapsedSec) / speed;
   return (
-    <div className="sticky bottom-0 z-10 border-t border-border bg-surface/95 backdrop-blur">
+    <div className="pointer-events-none sticky bottom-0 z-20 px-2 pb-2 pt-3 sm:px-4 sm:pb-4">
+      <div className="pointer-events-auto mx-auto max-w-5xl overflow-hidden rounded-2xl border border-border bg-surface/95 shadow-[0_20px_60px_rgba(0,0,0,0.45)] backdrop-blur">
       {total > 0 && (
         <div
           role="progressbar"
@@ -95,15 +105,16 @@ export function PlayerBar({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={pct}
-          className="h-0.5 w-full bg-bg"
+          className="h-1 w-full bg-bg"
         >
           <div
-            className="h-full bg-accent transition-[width] duration-300"
+            className="h-full bg-gradient-to-r from-accent to-accent-bright transition-[width] duration-300"
             style={{ width: `${pct}%` }}
           />
         </div>
       )}
-      <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-4 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-4 px-3 py-3 sm:px-4">
+        <EngineOrb state={orbState} progress={orbProgress} size={36} />
         <div className="flex items-center gap-1">
           <button
             onClick={onPrevSection}
@@ -199,6 +210,20 @@ export function PlayerBar({
         <VoicePicker value={voice} onChange={onVoice} />
 
         <button
+          onClick={onFocusToggle}
+          disabled={total === 0}
+          aria-pressed={focusOn}
+          title="Focus mode ( F )"
+          className={`rounded-md border px-2 py-1 text-xs transition-colors disabled:opacity-40 ${
+            focusOn
+              ? "border-accent bg-accent/15 text-accent-bright"
+              : "border-border text-muted hover:border-accent hover:text-text"
+          }`}
+        >
+          Focus
+        </button>
+
+        <button
           onClick={onHelp}
           aria-label="Keyboard shortcuts"
           title="Keyboard shortcuts ( ? )"
@@ -244,6 +269,7 @@ export function PlayerBar({
           </span>
         </div>
       </div>
+    </div>
     </div>
   );
 }

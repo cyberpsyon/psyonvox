@@ -6,8 +6,10 @@ const SHORTCUTS: { keys: string[]; action: string }[] = [
   { keys: ["[", "]"], action: "Previous / next section" },
   { keys: ["R"], action: "Rewind 10 seconds" },
   { keys: ["B"], action: "Bookmark the current sentence" },
+  { keys: ["F"], action: "Focus mode on / off" },
+  { keys: ["M"], action: "Document map on / off" },
   { keys: ["?"], action: "Show / hide this list" },
-  { keys: ["Esc"], action: "Close this list" },
+  { keys: ["Esc"], action: "Close this list or focus mode" },
 ];
 
 /** Modal list of keyboard shortcuts. Opened with "?" or the player-bar button. */
@@ -31,7 +33,7 @@ export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <div
-      className="fixed inset-0 z-20 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
