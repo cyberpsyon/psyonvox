@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { EngineOrb, type OrbState } from "../EngineOrb";
 import { Voiceprint } from "./Voiceprint";
 import { ChapterRail } from "./ChapterRail";
@@ -77,7 +77,6 @@ export function VoiceConsole(p: {
   const sentencePct = p.currentDuration > 0 ? Math.min(1, p.currentTime / p.currentDuration) : 0;
   const wallElapsed = p.elapsedSec / p.speed;
   const wallRemaining = Math.max(0, p.totalSec - p.elapsedSec) / p.speed;
-  const [fine, setFine] = useState(false);
 
   // Popovers close on outside click and Escape.
   useEffect(() => {
@@ -99,39 +98,31 @@ export function VoiceConsole(p: {
   const status = p.buffering ? "synthesizing" : p.isPlaying ? "playing" : p.generating ? "synthesizing" : p.canPlay ? "paused" : "idle";
   const toggle = (x: Pop) => setOpenPop(openPop === x ? null : x);
 
+  // Presets on top, fine slider underneath. Lives in a popover (and the
+  // mobile "More" sheet) so the console row never runs out of room.
   const speedControl = (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-3">
       <Segmented
         label="Playback speed"
         options={SPEEDS.map((s) => ({ value: s, label: `${fmtSpeed(s)}×` }))}
         value={SPEEDS.find((s) => Math.abs(s - p.speed) < 0.001) ?? -1}
         onChange={(v) => p.onSpeed(v)}
       />
-      <button
-        className={`pv-icon-btn h-9 w-9${fine ? " text-accent-bright" : ""}`}
-        onClick={() => setFine((f) => !f)}
-        aria-expanded={fine}
-        aria-label="Fine-adjust speed"
-        title="Fine-adjust speed"
-      >
-        <Icon name="sliders" size={17} />
-      </button>
-      {fine && (
-        <span className="flex items-center gap-2">
-          <input
-            type="range"
-            min={0.5}
-            max={2}
-            step={0.05}
-            value={p.speed}
-            onChange={(e) => p.onSpeed(Number(e.target.value))}
-            style={{ ["--fill" as string]: `${((p.speed - 0.5) / 1.5) * 100}%` }}
-            className="w-28"
-            aria-label="Playback speed"
-          />
-          <span className="pv-micro w-12 text-right text-accent-bright">{p.speed.toFixed(2)}×</span>
-        </span>
-      )}
+      <span className="flex items-center gap-3">
+        <span className="pv-micro text-dim">0.5×</span>
+        <input
+          type="range"
+          min={0.5}
+          max={2}
+          step={0.05}
+          value={p.speed}
+          onChange={(e) => p.onSpeed(Number(e.target.value))}
+          style={{ ["--fill" as string]: `${((p.speed - 0.5) / 1.5) * 100}%` }}
+          className="min-w-0 flex-1"
+          aria-label="Fine-adjust playback speed"
+        />
+        <span className="pv-micro w-12 text-right text-accent-bright">{p.speed.toFixed(2)}×</span>
+      </span>
     </div>
   );
 
@@ -225,8 +216,7 @@ export function VoiceConsole(p: {
           </div>
 
           <div className="pv-console-tools">
-            <div className="hidden 2xl:block">{speedControl}</div>
-            <button className="pv-ghost pv-sm 2xl:hidden" onClick={() => toggle("speed")} aria-expanded={openPop === "speed"} title="Playback speed">
+            <button className="pv-ghost pv-sm" onClick={() => toggle("speed")} aria-expanded={openPop === "speed"} aria-label={`Playback speed, ${p.speed.toFixed(2)}×`} title="Playback speed">
               {fmtSpeed(Number(p.speed.toFixed(2)))}×
             </button>
             <div className="hidden md:block">{voiceButton}</div>
@@ -290,6 +280,7 @@ export function VoiceConsole(p: {
         )}
         {openPop === "speed" && (
           <div className="pv-pop pv-speed-pop" role="dialog" aria-label="Playback speed">
+            <span className="pv-eyebrow mb-3">Speed</span>
             {speedControl}
           </div>
         )}

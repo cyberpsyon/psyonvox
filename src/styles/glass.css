@@ -575,18 +575,22 @@
   box-shadow: 0 0 8px #25c2a0;
   animation: pv-dot-pulse 1.4s ease-out infinite;
 }
+/* Flex, not a 1fr/auto/1fr grid: the "now reading" side shrinks and the
+   transport and tools keep their natural width, so nothing can overlap. */
 .pv-console-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
   gap: 12px;
   padding: 10px 2px 6px;
 }
+.pv-console-row > .pv-now { flex: 1 1 0; min-width: 0; }
+.pv-console-row > .pv-transport { flex: none; }
+/* Equal flex basis keeps the transport centred when there is room; the
+   tools never shrink below their content, the "now" side gives way first. */
+.pv-console-row > .pv-console-tools { flex: 1 1 0; min-width: max-content; }
 @media (max-width: 767px) {
-  .pv-console-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
   .pv-now { display: none !important; }
+  .pv-console-row > .pv-transport { margin-right: auto; }
 }
 .pv-now {
   display: flex;
@@ -601,8 +605,6 @@
   white-space: nowrap;
   font-size: 13.5px;
   color: #e2e8f0;
-  -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
-  mask-image: linear-gradient(90deg, #000 85%, transparent);
 }
 .pv-transport {
   display: flex;
@@ -826,6 +828,7 @@
   overflow-y: auto;
 }
 .pv-sleep { width: min(380px, calc(100vw - 24px)); }
+.pv-speed-pop { width: min(340px, calc(100vw - 24px)); }
 .pv-more { width: min(420px, calc(100vw - 24px)); }
 .pv-voice {
   display: flex;
