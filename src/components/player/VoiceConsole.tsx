@@ -280,7 +280,12 @@ export function VoiceConsole(p: {
         )}
         {openPop === "speed" && (
           <div className="pv-pop pv-speed-pop" role="dialog" aria-label="Playback speed">
-            <span className="pv-eyebrow mb-3">Speed</span>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <span className="pv-eyebrow">Speed</span>
+              <button className="pv-pop-close" onClick={() => setOpenPop(null)} aria-label="Close speed settings" title="Close">
+                <Icon name="x" size={16} />
+              </button>
+            </div>
             {speedControl}
           </div>
         )}

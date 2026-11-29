@@ -1352,3 +1352,21 @@
   border-radius: inherit;
   background: #0a111d;
 }
+
+/* Popover close button: starts the same gray as the segmented options,
+   turns teal on hover. */
+.pv-pop-close {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -6px -6px -6px 0;
+  border-radius: 999px;
+  color: #a9b3c4;
+  transition: color 0.2s, background-color 0.2s;
+}
+.pv-pop-close:hover,
+.pv-pop-close:focus-visible {
+  color: #4fddbf;
+  background: rgba(37, 194, 160, 0.12);
+}
