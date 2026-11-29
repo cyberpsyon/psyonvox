@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { SpeechOptions } from "../lib/pronounce";
 import type { TextSize } from "./Reader";
+import { Segmented } from "./ui/Segmented";
+import { Icon } from "./ui/Icon";
 
 const TEXT_SIZES: { id: TextSize; label: string }[] = [
   { id: "s", label: "S" },
@@ -21,13 +23,9 @@ function Toggle({
   onChange: (v: boolean) => void;
 }) {
   return (
-    <label className="flex items-start gap-2 text-sm">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="mt-1 accent-[#25C2A0]"
-      />
+    <label className="pv-switch text-sm">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="pv-switch-track" aria-hidden />
       <span>
         <span className="text-text">{label}</span>
         <span className="block text-xs text-muted">{hint}</span>
@@ -71,18 +69,26 @@ export function Settings({
   };
 
   return (
-    <section className="mb-6 rounded-lg border border-border bg-surface">
+    <section className="pv-glass mb-4 overflow-hidden">
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between px-4 py-3 text-sm font-semibold"
+        className="flex w-full items-center gap-3 px-5 py-4 text-left"
       >
-        <span>Settings: pronunciation, reading, text size</span>
-        <span className="font-mono text-xs text-muted">{open ? "▾" : "▸"}</span>
+        <span className="text-accent">
+          <Icon name="sliders" size={18} />
+        </span>
+        <span className="flex-1">
+          <span className="block text-sm font-semibold">Reading settings</span>
+          <span className="block text-xs text-muted">Pronunciation, what gets read, text size</span>
+        </span>
+        <span className={`pv-acc-caret text-muted${open ? " rotate-180" : ""}`} aria-hidden>
+          ▾
+        </span>
       </button>
 
       {open && (
-        <div className="border-t border-border px-4 py-4">
+        <div className="border-t border-white/5 px-5 py-5">
           <div className="grid gap-3 sm:grid-cols-3">
             <Toggle
               label="Skip junk"
@@ -105,29 +111,19 @@ export function Settings({
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            <h4 className="font-mono text-xs uppercase tracking-wide text-muted">
+            <h4 className="pv-micro text-muted">
               Reader text size
             </h4>
-            <div className="flex items-center gap-1" role="group" aria-label="Reader text size">
-              {TEXT_SIZES.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => onTextSize(t.id)}
-                  aria-pressed={textSize === t.id}
-                  className={`rounded-md px-2.5 py-1 font-mono text-xs transition-colors ${
-                    textSize === t.id
-                      ? "bg-accent/15 text-accent-bright"
-                      : "text-muted hover:bg-bg hover:text-text"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            <Segmented<TextSize>
+              label="Reader text size"
+              value={textSize}
+              onChange={onTextSize}
+              options={TEXT_SIZES.map((t) => ({ value: t.id, label: t.label }))}
+            />
           </div>
 
           <div className="mt-5">
-            <h4 className="mb-2 font-mono text-xs uppercase tracking-wide text-muted">
+            <h4 className="pv-micro mb-2 text-muted">
               Custom pronunciations
             </h4>
             <div className="flex flex-wrap items-center gap-2">
@@ -135,7 +131,7 @@ export function Settings({
                 value={term}
                 onChange={(e) => setTerm(e.target.value)}
                 placeholder="Term (e.g. Kubernetes)"
-                className="rounded-md border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+                className="pv-input min-w-0 flex-1"
               />
               <span className="text-muted">→</span>
               <input
@@ -143,11 +139,11 @@ export function Settings({
                 onChange={(e) => setSay(e.target.value)}
                 placeholder="Say it as (e.g. koo-ber-net-eez)"
                 onKeyDown={(e) => e.key === "Enter" && add()}
-                className="rounded-md border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+                className="pv-input min-w-0 flex-1"
               />
               <button
                 onClick={add}
-                className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-bg hover:bg-accent-bright"
+                className="pv-btn pv-sm"
               >
                 Add
               </button>
@@ -158,15 +154,15 @@ export function Settings({
                 {Object.entries(userTerms).map(([t, s]) => (
                   <li
                     key={t}
-                    className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-1 text-sm"
+                    className="flex items-center gap-2 rounded-full border border-border bg-bg/80 py-1 pl-3 pr-1 text-sm"
                   >
-                    <span className="font-mono text-xs">
+                    <span className="text-[13px]">
                       {t} → {s}
                     </span>
                     <button
                       onClick={() => onRemoveTerm(t)}
                       aria-label={`Remove ${t}`}
-                      className="text-muted hover:text-red-400"
+                      className="pv-icon-btn h-7 w-7 hover:!text-danger"
                     >
                       ✕
                     </button>

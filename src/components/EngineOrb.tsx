@@ -20,7 +20,10 @@ export function EngineOrb({
   progress,
   size = 40,
   className = "",
+  live = false,
 }: {
+  /** Follow the live voice level (--pv-level) while speaking. */
+  live?: boolean;
   state: OrbState;
   /** 0..1 download progress while loading; undefined = indeterminate. */
   progress?: number;
@@ -38,7 +41,7 @@ export function EngineOrb({
       aria-label={label}
       title={label}
       className={`pv-orb-wrap pv-orb--${state} ${className}`}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, ...(live ? { ["--pv-orb-level" as string]: "var(--pv-level)" } : {}) }}
     >
       {state === "loading" && (
         <span
@@ -46,8 +49,8 @@ export function EngineOrb({
           style={{
             background:
               pct == null
-                ? "conic-gradient(#3ddc97 0deg 90deg, #243149 90deg)"
-                : `conic-gradient(#3ddc97 ${pct * 360}deg, #243149 0deg)`,
+                ? "conic-gradient(#4fddbf 0deg 90deg, #1f2c40 90deg)"
+                : `conic-gradient(#4fddbf ${pct * 360}deg, #1f2c40 0deg)`,
           }}
         />
       )}

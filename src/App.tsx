@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTts } from "./hooks/useTts";
 import { extractFile, extractText } from "./lib/extract";
 import { segment } from "./lib/segment";
@@ -9,14 +9,31 @@ import {
   type DevicePreference,
 } from "./lib/device";
 import { Reader, type TextSize } from "./components/Reader";
-import { PlayerBar } from "./components/PlayerBar";
 import { Settings } from "./components/Settings";
 import { PrivacyPanel } from "./components/PrivacyPanel";
 import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { EngineOrb, type OrbState } from "./components/EngineOrb";
 import { Launcher } from "./components/Launcher";
-import { DocMap } from "./components/DocMap";
 import { FocusView } from "./components/FocusView";
+import { Header } from "./components/brand/Header";
+import { Footer } from "./components/brand/Footer";
+import { SpeakingPage } from "./components/brand/SpeakingPage";
+import { VoiceConsole } from "./components/player/VoiceConsole";
+import { Navigator, type NavTab } from "./components/navigator/Navigator";
+import { SoundField } from "./components/fx/SoundField";
+import { useLevelVar } from "./components/fx/useLevelVar";
+import { Segmented } from "./components/ui/Segmented";
+import { Icon } from "./components/ui/Icon";
+import { installFx, scanReveals } from "./lib/fx";
+import {
+  cumulative,
+  formatClock,
+  searchSegments,
+  sectionStats,
+  sentenceSeconds,
+  timeToSentence,
+} from "./lib/navigator";
+import { shouldSleep, sleepRemaining, startMinutes, startSection, type SleepMode } from "./lib/sleep";
 import { ACCEPT, type Block, type ExtractResult } from "./lib/extract";
 import { linearSchedule } from "./lib/schedule";
 import type { ExportMode } from "./lib/types";
@@ -184,37 +201,6 @@ export default function App() {
     }
     return out;
   }, [segments]);
-  // Elapsed / total audio seconds. Durations are exact once a sentence is
-  // generated; the ungenerated tail is estimated from the observed
-  // seconds-per-character rate (marked as estimated for the "~" prefix).
-  const timeInfo = useMemo(() => {
-    if (segments.length === 0) return null;
-    let knownDur = 0;
-    let knownChars = 0;
-    for (let i = 0; i < segments.length; i++) {
-      const d = tts.durations[i];
-      if (d != null) {
-        knownDur += d;
-        knownChars += spoken[i].length;
-      }
-    }
-    const rate = knownChars > 0 ? knownDur / knownChars : 0.065; // s per char
-    let total = 0;
-    let elapsed = 0;
-    let estimated = false;
-    for (let i = 0; i < segments.length; i++) {
-      let d = tts.durations[i];
-      if (d == null) {
-        d = spoken[i].length * rate;
-        estimated = true;
-      }
-      total += d;
-      if (tts.currentSentence >= 0 && i < tts.currentSentence) elapsed += d;
-    }
-    if (tts.currentSentence >= 0) elapsed += tts.currentTime;
-    return { elapsed, total, estimated };
-  }, [segments, spoken, tts.durations, tts.currentSentence, tts.currentTime]);
-
   const wordCount = useMemo(
     () => (docText ? docText.replace(/\s+/g, " ").trim().split(" ").length : 0),
     [docText],
@@ -430,22 +416,59 @@ export default function App() {
     };
   }, [onFile]);
 
-  // Layout toggles: focus mode (session only) and the document map (persisted).
+  // Layout toggles: Stage (session only) and the Navigator (persisted on
+  // desktop; a slide-over sheet on smaller screens, opened per session).
   const [focusOn, setFocusOn] = useState(false);
   const [showMap, setShowMap] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [wide, setWide] = useState(() => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const on = () => setWide(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
   useEffect(() => {
     void getSetting<boolean>("showMap", true).then(setShowMap);
   }, []);
   const toggleMap = useCallback(() => {
+    if (!window.matchMedia("(min-width: 1024px)").matches) {
+      setSheetOpen((v) => !v);
+      return;
+    }
     setShowMap((v) => {
       void setSetting("showMap", !v);
       return !v;
     });
   }, []);
+  const navOpen = wide ? showMap : sheetOpen;
   const hasDoc = !!docText && !scanned && segments.length > 0;
   useEffect(() => {
-    if (!hasDoc) setFocusOn(false);
+    if (!hasDoc) {
+      setFocusOn(false);
+      setSheetOpen(false);
+    }
   }, [hasDoc]);
+
+  // Navigator state: tab, search (deferred so typing stays smooth on large
+  // documents), and a key that focuses the search box when "/" is pressed.
+  const [navTab, setNavTab] = useState<NavTab>("outline");
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [searchFocusKey, setSearchFocusKey] = useState(0);
+  const hits = useMemo(() => searchSegments(segments, deferredQuery), [segments, deferredQuery]);
+  // Bumped on every jump so the Reader resumes following along.
+  const [followKey, setFollowKey] = useState(0);
+  const [openPop, setOpenPop] = useState<"voice" | "sleep" | "speed" | "more" | null>(null);
+
+  const jumpTo = useCallback(
+    (i: number) => {
+      tts.seekToSentence(i);
+      setFollowKey((k) => k + 1);
+      if (!window.matchMedia("(min-width: 1024px)").matches) setSheetOpen(false);
+    },
+    [tts.seekToSentence],
+  );
 
   const onNewDocument = useCallback(() => {
     stopTts();
@@ -460,10 +483,67 @@ export default function App() {
     setExtractNotices([]);
     setScanned(false);
     setFileError(null);
+    setQuery("");
   }, [stopTts]);
 
+  // Timeline: exact seconds per generated sentence, estimates for the rest.
+  const timeline = useMemo(() => {
+    const { secs, estimated } = sentenceSeconds(
+      spoken.map((t) => t.length),
+      tts.durations,
+    );
+    return { cum: cumulative(secs), estimated };
+  }, [spoken, tts.durations]);
+  const cur = tts.currentSentence;
+  // Time into the current sentence. While the next sentence is still being
+  // synthesized the hook has already advanced the index but currentTime still
+  // belongs to the previous one, so only trust it once this sentence exists.
+  const curDur = cur >= 0 ? tts.durations[cur] : undefined;
+  const curT = curDur != null ? Math.min(tts.currentTime, curDur) : 0;
+  const stats = useMemo(
+    () => sectionStats(sections, segments.length, timeline.cum, Math.max(0, cur)),
+    [sections, segments.length, timeline.cum, cur],
+  );
+  const currentSectionIndex = Math.max(0, stats.findIndex((x) => x.state === "now"));
+  // How far synthesis has got past the playhead (contiguous).
+  const buffer = useMemo(() => {
+    const from = Math.max(0, cur);
+    let i = from;
+    while (i < segments.length && tts.durations[i] != null) i++;
+    return { to: timeline.cum[i] ?? 0, ahead: Math.max(0, i - from - (cur >= 0 ? 1 : 0)) };
+  }, [cur, segments.length, tts.durations, timeline.cum]);
+  const bookmarkTimes = useMemo(() => bookmarks.map((b) => timeline.cum[b.index] ?? 0), [bookmarks, timeline.cum]);
+
+  // Sleep timer.
+  const [sleep, setSleep] = useState<SleepMode>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!sleep) return undefined;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [sleep]);
+  const { pause } = tts;
+  useEffect(() => {
+    if (sleep && shouldSleep(sleep, nowMs, currentSectionIndex)) {
+      pause();
+      setSleep(null);
+    }
+  }, [sleep, nowMs, currentSectionIndex, pause]);
+  useEffect(() => {
+    if (!hasDoc) setSleep(null);
+  }, [hasDoc]);
+
+  // Live voice level drives CSS (--pv-level) and the sound field.
+  useLevelVar(tts.getLevel, tts.isPlaying);
+
+  // Motion layer: spotlight + scroll progress once; reveals on view changes.
+  useEffect(() => installFx(), []);
+  useEffect(() => {
+    scanReveals();
+  }, [hasDoc, tts.phase]);
+
   // ---- keyboard shortcuts (space, ←/→ sentence, [ / ] section, R rewind,
-  //      B bookmark, F focus, M map, ? help) ----
+  //      B bookmark, F stage, N/M navigator, / search, V voice, S sleep, ? help) ----
   const { toggle, nextSentence, prevSentence, jumpSection, rewind } = tts;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -476,6 +556,15 @@ export default function App() {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return; // leave browser chords alone
+      if (e.key === "/" && hasDoc) {
+        e.preventDefault();
+        if (window.matchMedia("(min-width: 1024px)").matches) {
+          setShowMap(true);
+        } else setSheetOpen(true);
+        setNavTab("search");
+        setSearchFocusKey((k) => k + 1);
+        return;
+      }
       switch (e.code) {
         case "Space":
           e.preventDefault();
@@ -484,18 +573,22 @@ export default function App() {
         case "ArrowRight":
           e.preventDefault();
           nextSentence();
+          setFollowKey((k) => k + 1);
           break;
         case "ArrowLeft":
           e.preventDefault();
           prevSentence();
+          setFollowKey((k) => k + 1);
           break;
         case "BracketRight":
           e.preventDefault();
           jumpSection(1);
+          setFollowKey((k) => k + 1);
           break;
         case "BracketLeft":
           e.preventDefault();
           jumpSection(-1);
+          setFollowKey((k) => k + 1);
           break;
         case "KeyR":
           e.preventDefault();
@@ -511,9 +604,20 @@ export default function App() {
           setFocusOn((v) => !v);
           break;
         case "KeyM":
+        case "KeyN":
           if (!hasDoc) break;
           e.preventDefault();
           toggleMap();
+          break;
+        case "KeyV":
+          if (!hasDoc) break;
+          e.preventDefault();
+          setOpenPop((p) => (p === "voice" ? null : "voice"));
+          break;
+        case "KeyS":
+          if (!hasDoc) break;
+          e.preventDefault();
+          setOpenPop((p) => (p === "sleep" ? null : "sleep"));
           break;
       }
     };
@@ -536,21 +640,22 @@ export default function App() {
               : "ready";
   const orbProgress = tts.download ? tts.download.progress : undefined;
 
-  const currentSectionTitle = useMemo(() => {
-    let title = sections[0]?.title ?? "";
-    for (const s of sections) {
-      if (s.startIndex <= Math.max(0, tts.currentSentence)) title = s.title;
-      else break;
-    }
-    return title;
-  }, [sections, tts.currentSentence]);
-  const bookmarkIndices = useMemo(() => bookmarks.map((b) => b.index), [bookmarks]);
+  const currentSectionTitle = stats[currentSectionIndex]?.title ?? "";
   const exportPct = tts.exportProgress
     ? Math.round((tts.exportProgress.done / Math.max(1, tts.exportProgress.total)) * 100)
     : 0;
+  const listenMinutes = Math.max(1, Math.round((timeline.cum[segments.length] ?? 0) / tts.speed / 60));
+
+  const ENGINES: { value: DevicePreference; label: string; title: string }[] = [
+    { value: "auto", label: `Auto · ${webgpu ? "WebGPU" : "wasm"}`, title: "Pick the best engine for this device" },
+    { value: "webgpu", label: "WebGPU · 330 MB", title: "fp32 on the GPU: fastest where supported" },
+    { value: "wasm", label: "wasm · 90 MB", title: "q8 on the CPU: works everywhere" },
+    { value: "wasm-lite", label: "Lite · 45 MB", title: "q4 on the CPU: smallest download" },
+  ];
 
   return (
     <div className="flex min-h-screen flex-col">
+      <SoundField getLevel={tts.getLevel} />
       <input
         ref={fileInputRef}
         type="file"
@@ -563,98 +668,61 @@ export default function App() {
         }}
       />
 
-      <header className="border-b border-border/70">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
-          <h1 className="m-0">
-          <button
-            onClick={hasDoc ? onNewDocument : undefined}
-            disabled={!hasDoc}
-            className="flex items-center gap-3 text-left disabled:cursor-default"
-            title={hasDoc ? "Back to the start screen" : undefined}
-          >
-            <span aria-hidden className="flex h-9 w-9 items-center justify-center rounded-[9px] border border-border bg-surface text-xl font-bold text-accent">
-              Ψ
-            </span>
-            <span>
-              <span className="block font-mono text-lg font-semibold tracking-tight">
-                <span className="text-accent">Psyon</span>
-                <span className="text-text">Vox</span>
-              </span>
-              <span className="block text-xs font-normal text-muted">
-                Reads your documents aloud, 100% in your browser.
-              </span>
-            </span>
-          </button>
-          </h1>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-accent/30 bg-accent/10 px-3 py-1 font-mono text-xs text-accent-bright">
-              On-device · nothing uploaded
-            </span>
-            <EngineBadge
-              ready={tts.phase === "ready"}
-              device={resolved.device}
-              dtype={resolved.dtype}
-            />
-          </div>
-        </div>
-      </header>
+      <Header
+        onHome={onNewDocument}
+        canGoHome={hasDoc}
+        engineReady={tts.phase === "ready"}
+        device={resolved.device}
+        dtype={resolved.dtype}
+      />
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">
-        {/* Model / engine panel */}
+      <main className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 sm:px-6">
+        {/* Engine bay: the voice model panel */}
         {tts.phase !== "ready" && (
-          <section className="mx-auto mb-6 flex max-w-3xl gap-4 rounded-2xl border border-border bg-surface p-4">
-            <EngineOrb state={orbState} progress={orbProgress} size={44} className="mt-0.5" />
+          <section className="pv-glass pv-edge pv-rise mx-auto mb-6 flex max-w-3xl flex-col gap-4 p-5 sm:flex-row sm:p-6" data-spotlight>
+            <EngineOrb state={orbState} progress={orbProgress} size={64} className="self-center sm:self-start" />
             <div className="min-w-0 flex-1">
-              <h2 className="mb-1 text-sm font-semibold">Voice model</h2>
-              <p className="mb-3 text-sm text-muted">
-                First load downloads the Kokoro-82M model (~{approxDownloadMB(resolved)} MB)
-                once, then it's cached on this device.{" "}
-                {webgpu
-                  ? "WebGPU detected."
-                  : "WebGPU not detected, so the wasm path is used."}
+              <span className="pv-eyebrow">Engine bay</span>
+              <h2 className="pv-display mb-1 mt-2 text-xl text-white">Load the voice model</h2>
+              <p className="mb-4 text-sm leading-relaxed text-muted">
+                The first load downloads Kokoro-82M (~{approxDownloadMB(resolved)} MB) once; after that it is cached on
+                this device and starts in seconds.{" "}
+                {webgpu ? "WebGPU detected." : "WebGPU not detected, so the wasm engine is used."}
               </p>
               {metered && (
-                <p className="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
-                  You appear to be on a metered / data-saver connection. Consider the
-                  <span className="font-medium"> wasm lite (q4, ~45 MB)</span> engine
-                  below to save data.
+                <p className="pv-alert mb-4">
+                  You appear to be on a metered or data-saver connection. The Lite engine (~45 MB) saves data.
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-2 text-sm">
-                  <span className="text-muted">Engine</span>
-                  <select
-                    value={pref}
-                    disabled={tts.phase === "loading-model"}
-                    onChange={(e) => setPref(e.target.value as DevicePreference)}
-                    className="rounded-md border border-border bg-bg px-2 py-1.5 outline-none focus:border-accent disabled:opacity-50"
-                  >
-                    <option value="auto">Auto {webgpu ? "(WebGPU)" : "(wasm)"}</option>
-                    <option value="webgpu">WebGPU · fp32 · ~330 MB</option>
-                    <option value="wasm">wasm · q8 · ~90 MB</option>
-                    <option value="wasm-lite">wasm lite · q4 · ~45 MB</option>
-                  </select>
-                </label>
-                <button
-                  onClick={() => tts.loadModel(resolved)}
+              <div className="flex flex-col gap-3">
+                <Segmented<DevicePreference>
+                  label="Voice engine"
+                  value={pref}
+                  onChange={setPref}
                   disabled={tts.phase === "loading-model"}
-                  className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
-                >
-                  {tts.phase === "loading-model"
-                    ? modelLoadedOnce
-                      ? "Loading cached model…"
-                      : "Loading…"
-                    : "Load voice model"}
-                </button>
+                  className="max-w-full flex-wrap !rounded-[22px]"
+                  options={ENGINES}
+                />
+                <div>
+                  <button
+                    onClick={() => tts.loadModel(resolved)}
+                    disabled={tts.phase === "loading-model"}
+                    className="pv-btn pv-arrow"
+                  >
+                    {tts.phase === "loading-model"
+                      ? modelLoadedOnce
+                        ? "Loading cached model…"
+                        : "Loading…"
+                      : "Load voice model"}
+                  </button>
+                </div>
               </div>
 
               {tts.download && (
-                <div className="mt-4">
-                  <div className="mb-1 flex justify-between font-mono text-xs text-muted">
-                    <span>
-                      Downloading model · ~{tts.download.totalMB || approxDownloadMB(resolved)} MB
-                    </span>
-                    <span>{Math.round(tts.download.progress * 100)}%</span>
+                <div className="mt-5">
+                  <div className="pv-micro mb-1.5 flex justify-between text-muted">
+                    <span>Downloading · ~{tts.download.totalMB || approxDownloadMB(resolved)} MB</span>
+                    <span className="text-accent-bright">{Math.round(tts.download.progress * 100)}%</span>
                   </div>
                   <div
                     role="progressbar"
@@ -662,19 +730,14 @@ export default function App() {
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round(tts.download.progress * 100)}
-                    className="h-2 overflow-hidden rounded-full bg-bg"
+                    className="pv-rail-track"
                   >
-                    <div
-                      className="h-full rounded-full bg-accent transition-[width] duration-200"
-                      style={{ width: `${Math.round(tts.download.progress * 100)}%` }}
-                    />
+                    <div className="pv-rail-fill" style={{ width: `${Math.round(tts.download.progress * 100)}%` }} />
                   </div>
                 </div>
               )}
-              {tts.notice && <p className="mt-3 text-sm text-amber-400">{tts.notice}</p>}
-              {tts.phase === "error" && tts.error && (
-                <p className="mt-3 text-sm text-red-400">Error: {tts.error}</p>
-              )}
+              {tts.notice && <p className="pv-alert mt-4">{tts.notice}</p>}
+              {tts.phase === "error" && tts.error && <p className="pv-alert is-error mt-4">Error: {tts.error}</p>}
             </div>
           </section>
         )}
@@ -682,17 +745,10 @@ export default function App() {
         {/* Runtime errors after the model is ready (generation / export). The
             model panel above is hidden by then, so they need their own home. */}
         {tts.phase === "ready" && tts.error && (
-          <div
-            role="alert"
-            className="mb-6 flex items-start gap-3 rounded-md border border-red-400/40 bg-red-400/10 px-3 py-2 text-sm text-red-300"
-          >
+          <div role="alert" className="pv-alert is-error mb-6">
             <span className="flex-1">{tts.error}</span>
-            <button
-              onClick={tts.clearError}
-              aria-label="Dismiss error"
-              className="text-red-300/70 hover:text-red-200"
-            >
-              ✕
+            <button onClick={tts.clearError} aria-label="Dismiss error" className="opacity-70 hover:opacity-100">
+              <Icon name="x" size={16} />
             </button>
           </div>
         )}
@@ -700,29 +756,19 @@ export default function App() {
         {/* Extraction status and problems */}
         {(extracting || scanned || fileError || extractNotices.length > 0) && (
           <div className="mx-auto mb-6 flex max-w-3xl flex-col gap-2" aria-live="polite">
-            {extracting && (
-              <p className="font-mono text-xs text-muted">Extracting… {fileName}</p>
-            )}
+            {extracting && <p className="pv-micro text-muted">Extracting… {fileName}</p>}
             {scanned && (
-              <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
-                This PDF has little or no selectable text. It looks scanned
-                (image-only), and OCR isn't available yet, so there's nothing to
-                read aloud.
+              <p className="pv-alert">
+                This PDF has little or no selectable text. It looks scanned (image-only), and OCR isn't available yet, so
+                there's nothing to read aloud.
               </p>
             )}
             {extractNotices.map((n) => (
-              <p
-                key={n}
-                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400"
-              >
-                ⚠ {n}
+              <p key={n} className="pv-alert">
+                {n}
               </p>
             ))}
-            {fileError && (
-              <p className="rounded-md border border-red-400/40 bg-red-400/10 px-3 py-2 text-sm text-red-300">
-                {fileError}
-              </p>
-            )}
+            {fileError && <p className="pv-alert is-error">{fileError}</p>}
           </div>
         )}
 
@@ -739,290 +785,274 @@ export default function App() {
           />
         ) : (
           <div className="pv-fade-in">
-            {/* Document header: title, counts, and the main actions */}
-            <section className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-border bg-surface/70 p-4">
-              <div className="min-w-0 flex-1">
-                <h2 className="truncate text-base font-semibold" title={fileName}>
-                  {fileName}
-                </h2>
-                <p className="font-mono text-xs text-muted">
-                  {wordCount.toLocaleString()} words · {segments.length.toLocaleString()}{" "}
-                  sentences · {sections.length} section{sections.length === 1 ? "" : "s"}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  onClick={() => tts.speak(segments, spoken, schedule, tts.voice)}
-                  disabled={tts.phase !== "ready" || tts.generating}
-                  title={tts.phase !== "ready" ? "Load the voice model first" : undefined}
-                  className="flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-sm font-semibold text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-                    <path d="M7 4v16l13-8z" />
-                  </svg>
-                  {tts.generating ? "Reading…" : "Read aloud"}
-                </button>
-                {resumeInfo &&
-                  resumeInfo.lastIndex < segments.length &&
-                  tts.phase === "ready" &&
-                  !tts.generating && (
+            {/* Document header: title, stats, and the main actions */}
+            <section className="pv-glass pv-edge mb-4 p-5 sm:p-6" data-spotlight>
+              <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
+                <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+                  <span className="pv-eyebrow">Now open</span>
+                  <h2 className="pv-display mb-3 mt-2 truncate text-2xl text-white sm:text-[1.9rem]" title={fileName}>
+                    {fileName}
+                  </h2>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="pv-chip"><b>{wordCount.toLocaleString()}</b> words</span>
+                    <span className="pv-chip"><b>{segments.length.toLocaleString()}</b> sentences</span>
+                    <span className="pv-chip"><b>{sections.length}</b> section{sections.length === 1 ? "" : "s"}</span>
+                    <span className="pv-chip" title={`At ${tts.speed}× speed${timeline.estimated ? ", estimated" : ""}`}>
+                      <b>{timeline.estimated ? "~" : ""}{formatClock(listenMinutes * 60).replace(/:00$/, "")}</b>
+                      {listenMinutes >= 60 ? "" : " min"} listen
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => {
+                      tts.speak(segments, spoken, schedule, tts.voice);
+                      setFollowKey((k) => k + 1);
+                    }}
+                    disabled={tts.phase !== "ready" || tts.generating}
+                    title={tts.phase !== "ready" ? "Load the voice model first" : undefined}
+                    className="pv-btn pv-arrow"
+                  >
+                    {tts.generating ? "Reading…" : "Read aloud"}
+                  </button>
+                  {resumeInfo && resumeInfo.lastIndex < segments.length && tts.phase === "ready" && !tts.generating && (
                     <button
-                      onClick={() =>
-                        tts.speak(
-                          segments,
-                          spoken,
-                          linearSchedule(segments.length),
-                          tts.voice,
-                          resumeInfo.lastIndex,
-                        )
-                      }
-                      className="h-10 rounded-xl border border-accent px-4 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-bg"
+                      onClick={() => {
+                        tts.speak(segments, spoken, linearSchedule(segments.length), tts.voice, resumeInfo.lastIndex);
+                        setFollowKey((k) => k + 1);
+                      }}
+                      className="pv-ghost"
                     >
                       Resume at sentence {resumeInfo.lastIndex + 1}
                     </button>
                   )}
-                <button
-                  onClick={() => void onBookmark()}
-                  disabled={tts.currentSentence < 0}
-                  title="Bookmark the current sentence ( B )"
-                  className="h-10 rounded-xl border border-border px-3 text-sm text-muted transition-colors hover:border-accent hover:text-text disabled:opacity-40"
-                >
-                  Bookmark
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-white/5 pt-4">
+                <button onClick={() => void onBookmark()} disabled={tts.currentSentence < 0} title="Bookmark the current sentence ( B )" className="pv-ghost pv-sm">
+                  <Icon name="bookmark" size={15} /> Bookmark
+                </button>
+                <button onClick={() => setFocusOn(true)} title="Stage ( F )" className="pv-ghost pv-sm">
+                  <Icon name="stage" size={15} /> Stage
+                </button>
+                <button onClick={toggleMap} aria-pressed={navOpen} title="Navigator ( N )" className={`pv-ghost pv-sm${navOpen ? " is-on" : ""}`}>
+                  <Icon name="map" size={15} /> Navigator
                 </button>
                 <button
-                  onClick={() => setFocusOn(true)}
-                  title="Focus mode ( F )"
-                  className="h-10 rounded-xl border border-border px-3 text-sm text-muted transition-colors hover:border-accent hover:text-text"
+                  onClick={() => {
+                    if (wide) setShowMap(true);
+                    else setSheetOpen(true);
+                    setNavTab("search");
+                    setSearchFocusKey((k) => k + 1);
+                  }}
+                  title="Search the document ( / )"
+                  className="pv-ghost pv-sm"
                 >
-                  Focus
+                  <Icon name="search" size={15} /> Search
                 </button>
-                <button
-                  onClick={toggleMap}
-                  aria-pressed={showMap}
-                  title="Document map ( M )"
-                  className={`hidden h-10 rounded-xl border px-3 text-sm transition-colors lg:block ${
-                    showMap
-                      ? "border-accent/60 bg-accent/10 text-accent-bright"
-                      : "border-border text-muted hover:border-accent hover:text-text"
-                  }`}
-                >
-                  Map
-                </button>
-                <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-10 rounded-xl border border-border px-3 text-sm text-muted transition-colors hover:border-accent hover:text-text"
-                >
-                  Open another
+                <button onClick={() => fileInputRef.current?.click()} className="pv-ghost pv-sm">
+                  <Icon name="file" size={15} /> Open another
                 </button>
               </div>
             </section>
 
-            {tts.phase === "ready" && tts.notice && (
-              <p className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
-                {tts.notice}
-              </p>
-            )}
+            {tts.phase === "ready" && tts.notice && <p className="pv-alert mb-4">{tts.notice}</p>}
 
             {/* Sentences the TTS engine couldn't voice (replaced with silence) */}
             {tts.failedSentences.length > 0 && (
-              <p className="mb-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
+              <p className="pv-alert mb-4">
                 {tts.failedSentences.length} sentence
                 {tts.failedSentences.length === 1 ? "" : "s"} could not be voiced and{" "}
-                {tts.failedSentences.length === 1 ? "was" : "were"} replaced with a
-                short pause (first at sentence {Math.min(...tts.failedSentences) + 1}).
-                The text is still shown in the reader.
+                {tts.failedSentences.length === 1 ? "was" : "were"} replaced with a short pause (first at sentence{" "}
+                {Math.min(...tts.failedSentences) + 1}). The text is still shown in the reader.
               </p>
             )}
 
-            <div
-              className={`grid items-start gap-6 ${
-                showMap ? "lg:grid-cols-[minmax(0,1fr)_300px]" : ""
-              }`}
-            >
+            <div className={`grid items-start gap-6 ${navOpen && wide ? "lg:grid-cols-[minmax(0,1fr)_360px]" : ""}`}>
               <div className="min-w-0">
-                <Settings
-                  opts={speechOpts}
-                  onOpts={setSpeechOpts}
-                  includeCode={includeCode}
-                  onIncludeCode={setIncludeCode}
-                  userTerms={userTerms}
-                  onAddTerm={onAddTerm}
-                  onRemoveTerm={onRemoveTerm}
-                  textSize={textSize}
-                  onTextSize={setTextSize}
-                />
+                <div className="grid gap-4 xl:grid-cols-2">
+                  <Settings
+                    opts={speechOpts}
+                    onOpts={setSpeechOpts}
+                    includeCode={includeCode}
+                    onIncludeCode={setIncludeCode}
+                    userTerms={userTerms}
+                    onAddTerm={onAddTerm}
+                    onRemoveTerm={onRemoveTerm}
+                    textSize={textSize}
+                    onTextSize={setTextSize}
+                  />
 
-                {/* Export to MP3 (collapsed by default; opens itself while exporting) */}
-                <details
-                  className="group mb-6 rounded-lg border border-border bg-surface/60"
-                  open={tts.exporting || undefined}
-                >
-                  <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3">
-                    <span className="font-mono text-xs uppercase tracking-wide text-muted">
-                      Export to MP3
-                    </span>
-                    <span className="font-mono text-xs text-muted">
-                      {tts.exporting ? `${exportPct}%` : <span className="group-open:rotate-180 inline-block">▾</span>}
-                    </span>
-                  </summary>
-                  <div className="px-4 pb-4">
-                    <div className="flex flex-wrap items-end gap-4">
-                      <label className="flex flex-col gap-1 text-sm">
-                        <span className="text-muted">Format</span>
-                        <select
-                          value={exportMode}
-                          onChange={(e) => setExportMode(e.target.value as ExportMode)}
-                          disabled={tts.exporting}
-                          className="rounded-md border border-border bg-bg px-2 py-1.5 outline-none focus:border-accent disabled:opacity-50"
-                        >
-                          <option value="single">Single MP3 (whole document)</option>
-                          <option value="chapters">Single MP3 + chapter markers</option>
-                          <option value="zip">One MP3 per section (ZIP)</option>
-                        </select>
-                      </label>
-                      <label className="flex flex-col gap-1 text-sm">
-                        <span className="text-muted">Bitrate</span>
-                        <select
-                          value={bitrate}
-                          onChange={(e) => setBitrate(Number(e.target.value))}
-                          disabled={tts.exporting}
-                          className="rounded-md border border-border bg-bg px-2 py-1.5 outline-none focus:border-accent disabled:opacity-50"
-                        >
-                          <option value={64}>64 kbps (small, fine for voice)</option>
-                          <option value={96}>96 kbps</option>
-                          <option value={128}>128 kbps</option>
-                        </select>
-                      </label>
+                  {/* Export to MP3 (collapsed by default; opens itself while exporting) */}
+                  <details className="pv-glass pv-acc mb-4 overflow-hidden" open={tts.exporting || undefined}>
+                    <summary className="flex items-center gap-3 px-5 py-4">
+                      <span className="text-accent">
+                        <Icon name="download" size={18} />
+                      </span>
+                      <span className="flex-1">
+                        <span className="block text-sm font-semibold">Export to MP3</span>
+                        <span className="block text-xs text-muted">Save the whole document as audio</span>
+                      </span>
                       {tts.exporting ? (
-                        <button
-                          onClick={tts.cancelExport}
-                          className="rounded-md border border-red-400/50 px-4 py-2 text-sm font-medium text-red-400 transition-colors hover:bg-red-400/10"
-                        >
-                          Cancel
-                        </button>
+                        <span className="pv-ring !h-9 !w-9" style={{ ["--p" as string]: exportPct / 100 }} aria-hidden>
+                          <span className="!text-[9px]">{exportPct}</span>
+                        </span>
                       ) : (
-                        <button
-                          onClick={() =>
-                            tts.exportAudio(spoken, tts.voice, {
-                              bitrate,
-                              mode: exportMode,
-                              sections,
-                              docTitle,
-                            })
-                          }
-                          disabled={tts.phase !== "ready"}
-                          className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-bg transition-colors hover:bg-accent-bright disabled:opacity-50"
-                        >
-                          Export
-                        </button>
+                        <span className="pv-acc-caret text-muted" aria-hidden>▾</span>
                       )}
-                    </div>
-
-                    {tts.exporting && tts.exportProgress && (
-                      <div className="mt-4">
-                        <div className="mb-1 flex justify-between font-mono text-xs text-muted">
-                          <span>
-                            Generating audio · {tts.exportProgress.done}/
-                            {tts.exportProgress.total} sentences
-                          </span>
-                          <span>{exportPct}%</span>
-                        </div>
-                        <div
-                          role="progressbar"
-                          aria-label="Export progress"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={exportPct}
-                          className="h-2 overflow-hidden rounded-full bg-bg"
-                        >
-                          <div
-                            className="h-full rounded-full bg-accent transition-[width] duration-200"
-                            style={{ width: `${exportPct}%` }}
-                          />
-                        </div>
+                    </summary>
+                    <div className="border-t border-white/5 px-5 pb-5 pt-4">
+                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Export format">
+                        {(
+                          [
+                            { id: "single", t: "Single MP3", d: "The whole document" },
+                            { id: "chapters", t: "With chapters", d: "One MP3 + chapter markers" },
+                            { id: "zip", t: "Per section", d: "One MP3 each, in a ZIP" },
+                          ] as { id: ExportMode; t: string; d: string }[]
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            className={`pv-format${exportMode === f.id ? " is-on" : ""}`}
+                            aria-pressed={exportMode === f.id}
+                            disabled={tts.exporting}
+                            onClick={() => setExportMode(f.id)}
+                          >
+                            <span className="text-sm font-semibold">{f.t}</span>
+                            <span className="text-xs text-muted">{f.d}</span>
+                          </button>
+                        ))}
                       </div>
-                    )}
-
-                    <p className="mt-3 text-xs text-muted">
-                      {exportMode === "chapters"
-                        ? "Chapter markers (ID3 CHAP) are honored by some players and ignored by others. Use the per-section ZIP if your player skips them."
-                        : exportMode === "zip"
-                          ? "One MP3 per detected section, bundled in a ZIP: the always-works way to get chapters."
-                          : "Regenerates the whole document as one MP3 at full speed (independent of the player)."}
-                    </p>
-                  </div>
-                </details>
-
-                {/* Bookmarks */}
-                {bookmarks.length > 0 && (
-                  <div className="mb-4 rounded-lg border border-border bg-surface/60 p-3">
-                    <h3 className="mb-2 font-mono text-xs uppercase tracking-wide text-muted">
-                      Bookmarks
-                    </h3>
-                    <ul className="flex flex-col gap-1">
-                      {bookmarks.map((bm) => (
-                        <li key={bm.id} className="flex items-center gap-2 text-sm">
-                          <button
-                            onClick={() => tts.seekToSentence(bm.index)}
-                            className="flex-1 truncate text-left text-text/80 hover:text-accent-bright"
-                            title={bm.label}
-                          >
-                            <span className="font-mono text-xs text-muted">#{bm.index + 1}</span>{" "}
-                            {bm.label}
+                      <div className="mt-4 flex flex-wrap items-center gap-3">
+                        <span className="pv-micro text-muted">Bitrate</span>
+                        <Segmented<number>
+                          label="Bitrate"
+                          value={bitrate}
+                          onChange={setBitrate}
+                          disabled={tts.exporting}
+                          options={[
+                            { value: 64, label: "64k", title: "Small, fine for voice" },
+                            { value: 96, label: "96k" },
+                            { value: 128, label: "128k" },
+                          ]}
+                        />
+                        <span className="flex-1" />
+                        {tts.exporting ? (
+                          <button onClick={tts.cancelExport} className="pv-danger pv-sm">
+                            Cancel
                           </button>
+                        ) : (
                           <button
-                            onClick={() => void onRemoveBookmark(bm.id)}
-                            aria-label="Remove bookmark"
-                            className="text-muted hover:text-red-400"
+                            onClick={() =>
+                              tts.exportAudio(spoken, tts.voice, {
+                                bitrate,
+                                mode: exportMode,
+                                sections,
+                                docTitle,
+                              })
+                            }
+                            disabled={tts.phase !== "ready"}
+                            className="pv-btn pv-sm"
                           >
-                            ✕
+                            Export
                           </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                        )}
+                      </div>
+
+                      {tts.exporting && tts.exportProgress && (
+                        <div className="mt-4">
+                          <div className="pv-micro mb-1.5 flex justify-between text-muted">
+                            <span>
+                              Generating audio · {tts.exportProgress.done}/{tts.exportProgress.total} sentences
+                            </span>
+                            <span className="text-accent-bright">{exportPct}%</span>
+                          </div>
+                          <div
+                            role="progressbar"
+                            aria-label="Export progress"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={exportPct}
+                            className="pv-rail-track"
+                          >
+                            <div className="pv-rail-fill" style={{ width: `${exportPct}%` }} />
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="mt-3 text-xs text-muted">
+                        {exportMode === "chapters"
+                          ? "Chapter markers (ID3 CHAP) are honored by some players and ignored by others. Use the per-section ZIP if your player skips them."
+                          : exportMode === "zip"
+                            ? "One MP3 per detected section, bundled in a ZIP: the always-works way to get chapters."
+                            : "Regenerates the whole document as one MP3 at full speed (independent of the player)."}
+                      </p>
+                    </div>
+                  </details>
+                </div>
 
                 {/* Reader */}
-                <section className="rounded-2xl border border-border bg-surface p-5 sm:p-7">
+                <section className="pv-glass pv-page" aria-label="Document text">
                   <Reader
                     segments={segments}
                     durations={tts.durations}
                     currentSentence={tts.currentSentence}
-                    currentTime={tts.currentTime}
+                    currentTime={curT}
                     textSize={textSize}
-                    onSentenceClick={tts.seekToSentence}
+                    query={deferredQuery}
+                    followKey={followKey}
+                    playing={tts.isPlaying}
+                    onSentenceClick={jumpTo}
                   />
                 </section>
               </div>
 
-              {showMap && (
-                <aside className="sticky top-4 hidden max-h-[calc(100vh-9rem)] overflow-y-auto rounded-2xl border border-border bg-surface/60 p-5 lg:block">
-                  <DocMap
-                    segments={segments}
-                    sections={sections}
-                    currentSentence={tts.currentSentence}
-                    bookmarkIndices={bookmarkIndices}
-                    includeCode={includeCode}
-                    onJump={tts.seekToSentence}
-                  />
-                </aside>
+              {navOpen && (
+                <>
+                  {!wide && <div className="fixed inset-0 z-[29] bg-black/50" onClick={() => setSheetOpen(false)} aria-hidden />}
+                  <aside className="pv-glass pv-edge pv-nav-panel">
+                    <Navigator
+                      segments={segments}
+                      stats={stats}
+                      current={tts.currentSentence}
+                      elapsedSec={(timeline.cum[Math.max(0, cur)] ?? 0) + curT}
+                      totalSec={timeline.cum[segments.length] ?? 0}
+                      speed={tts.speed}
+                      estimated={timeline.estimated}
+                      bookmarks={bookmarks}
+                      hits={hits}
+                      query={query}
+                      onQuery={setQuery}
+                      tab={navTab}
+                      onTab={setNavTab}
+                      includeCode={includeCode}
+                      searchFocusKey={searchFocusKey}
+                      onJump={jumpTo}
+                      onAddBookmark={() => void onBookmark()}
+                      onRemoveBookmark={(id) => void onRemoveBookmark(id)}
+                      onClose={toggleMap}
+                    />
+                  </aside>
+                </>
               )}
             </div>
           </div>
         )}
 
-        <div id="privacy" className="mx-auto max-w-3xl">
+        <div id="privacy" className="mx-auto mt-6 max-w-3xl">
           <PrivacyPanel modelReady={tts.phase === "ready"} onDataCleared={onDataCleared} />
         </div>
       </main>
 
+      <Footer />
+
       {dragOver && (
-        <div className="pointer-events-none fixed inset-3 z-40 flex items-center justify-center rounded-3xl border-2 border-dashed border-accent bg-bg/85 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-4">
-            <EngineOrb state="ready" size={72} />
-            <p className="text-xl font-semibold">Drop to read it aloud</p>
-            <p className="font-mono text-xs text-muted">Stays on this device</p>
+        <div className="pv-drop">
+          <div className="flex flex-col items-center gap-5">
+            <span className="pv-drop-tile">
+              <SpeakingPage size={52} live />
+            </span>
+            <p className="pv-display m-0 text-2xl text-white">Drop to read it aloud</p>
+            <p className="pv-micro m-0 text-muted">Stays on this device</p>
           </div>
         </div>
       )}
@@ -1032,66 +1062,88 @@ export default function App() {
           segments={segments}
           durations={tts.durations}
           currentSentence={tts.currentSentence}
-          currentTime={tts.currentTime}
+          currentTime={curT}
           sectionTitle={currentSectionTitle}
-          escEnabled={!helpOpen}
+          escEnabled={!helpOpen && !openPop}
           includeCode={includeCode}
           onClose={() => setFocusOn(false)}
-          onSentenceClick={tts.seekToSentence}
+          onSentenceClick={jumpTo}
+          peaks={tts.peaks}
+          getLevel={tts.getLevel}
+          orbState={orbState}
         />
       )}
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
 
-      <PlayerBar
-        isPlaying={tts.isPlaying}
-        buffering={tts.buffering}
-        generating={tts.generating}
-        canPlay={canPlay}
-        speed={tts.speed}
-        voice={tts.voice}
-        currentSentence={tts.currentSentence}
-        total={segments.length}
-        elapsedSec={timeInfo?.elapsed ?? 0}
-        totalSec={timeInfo?.total ?? 0}
-        timeEstimated={timeInfo?.estimated ?? false}
-        onToggle={tts.toggle}
-        onPrev={tts.prevSentence}
-        onNext={tts.nextSentence}
-        onPrevSection={() => tts.jumpSection(-1)}
-        onNextSection={() => tts.jumpSection(1)}
-        onRewind={() => tts.rewind(10)}
-        onSpeed={tts.setSpeed}
-        onVoice={tts.changeVoice}
-        onHelp={() => setHelpOpen(true)}
-        orbState={orbState}
-        orbProgress={orbProgress}
-        focusOn={focusOn}
-        onFocusToggle={() => setFocusOn((v) => !v)}
-      />
+      {hasDoc && (
+        <VoiceConsole
+          isPlaying={tts.isPlaying}
+          buffering={tts.buffering}
+          generating={tts.generating}
+          canPlay={canPlay}
+          speed={tts.speed}
+          voice={tts.voice}
+          currentSentence={tts.currentSentence}
+          currentTime={curT}
+          currentDuration={tts.durations[Math.max(0, cur)] ?? 0}
+          total={segments.length}
+          sectionTitle={cur >= 0 ? currentSectionTitle : ""}
+          sentenceText={cur >= 0 ? (segments[cur]?.text ?? "") : ""}
+          peaks={tts.peaks}
+          cum={timeline.cum}
+          stats={stats}
+          elapsedSec={(timeline.cum[Math.max(0, cur)] ?? 0) + curT}
+          totalSec={timeline.cum[segments.length] ?? 0}
+          timeEstimated={timeline.estimated}
+          bufferedTo={buffer.to}
+          bufferedAhead={buffer.ahead}
+          bookmarkTimes={bookmarkTimes}
+          orbState={orbState}
+          orbProgress={orbProgress}
+          previewing={tts.previewing}
+          sleep={sleep}
+          sleepRemaining={sleepRemaining(sleep, nowMs)}
+          mapOn={navOpen}
+          stageOn={focusOn}
+          openPop={openPop}
+          setOpenPop={setOpenPop}
+          onToggle={tts.toggle}
+          onPrev={() => {
+            tts.prevSentence();
+            setFollowKey((k) => k + 1);
+          }}
+          onNext={() => {
+            tts.nextSentence();
+            setFollowKey((k) => k + 1);
+          }}
+          onPrevSection={() => {
+            tts.jumpSection(-1);
+            setFollowKey((k) => k + 1);
+          }}
+          onNextSection={() => {
+            tts.jumpSection(1);
+            setFollowKey((k) => k + 1);
+          }}
+          onRewind={() => tts.rewind(10)}
+          onSpeed={tts.setSpeed}
+          onVoice={tts.changeVoice}
+          onPreview={tts.previewVoice}
+          onStopPreview={tts.stopPreview}
+          onSeekSentence={jumpTo}
+          onSeekWithin={tts.seekWithin}
+          onSeekTime={(t) => jumpTo(timeToSentence(timeline.cum, t))}
+          onSleepMinutes={(m) => {
+            setNowMs(Date.now());
+            setSleep(startMinutes(m, Date.now()));
+          }}
+          onSleepSection={() => setSleep(startSection(currentSectionIndex))}
+          onSleepOff={() => setSleep(null)}
+          onMap={toggleMap}
+          onStage={() => setFocusOn((v) => !v)}
+          onHelp={() => setHelpOpen(true)}
+        />
+      )}
     </div>
-  );
-}
-
-function EngineBadge({
-  ready,
-  device,
-  dtype,
-}: {
-  ready: boolean;
-  device: string;
-  dtype: string;
-}) {
-  return (
-    <span
-      className={`rounded-full border px-3 py-1 font-mono text-xs ${
-        ready
-          ? "border-accent/40 bg-accent/10 text-accent-bright"
-          : "border-border bg-bg text-muted"
-      }`}
-    >
-      {ready ? "● " : "○ "}
-      {device} · {dtype}
-    </span>
   );
 }

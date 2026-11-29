@@ -4,6 +4,7 @@ import JSZip from "jszip";
 import { chunkLong } from "../lib/segment";
 import type { FromWorker, ToWorker } from "../lib/types";
 import { encodeWav16 } from "./wav";
+import { computePeaks } from "../lib/peaks";
 import { buildChapterTag, concat, Mp3Writer, type Chapter } from "./mp3";
 
 let tts: KokoroTTS | null = null;
@@ -109,9 +110,10 @@ async function generate(msg: Extract<ToWorker, { type: "generate" }>) {
     // in the browser <audio> element.
     const wav = encodeWav16(samples, SR);
     const duration = samples.length / SR;
+    const peaks = computePeaks(samples, SR);
     post(
-      { type: "chunk", jobId: msg.jobId, chunk: { index: i, text, wav, duration } },
-      [wav],
+      { type: "chunk", jobId: msg.jobId, chunk: { index: i, text, wav, duration, peaks } },
+      [wav, peaks.buffer],
     );
     if (failed) post({ type: "sentence-error", jobId: msg.jobId, index: i });
     // Let queued cancel and seek messages run before starting another sentence.

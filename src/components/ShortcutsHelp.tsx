@@ -6,10 +6,13 @@ const SHORTCUTS: { keys: string[]; action: string }[] = [
   { keys: ["[", "]"], action: "Previous / next section" },
   { keys: ["R"], action: "Rewind 10 seconds" },
   { keys: ["B"], action: "Bookmark the current sentence" },
-  { keys: ["F"], action: "Focus mode on / off" },
-  { keys: ["M"], action: "Document map on / off" },
+  { keys: ["F"], action: "Stage on / off" },
+  { keys: ["N"], action: "Navigator on / off (M also works)" },
+  { keys: ["/"], action: "Search the document" },
+  { keys: ["V"], action: "Voice deck" },
+  { keys: ["S"], action: "Sleep timer" },
   { keys: ["?"], action: "Show / hide this list" },
-  { keys: ["Esc"], action: "Close this list or focus mode" },
+  { keys: ["Esc"], action: "Close this list, a panel or the stage" },
 ];
 
 /** Modal list of keyboard shortcuts. Opened with "?" or the player-bar button. */
@@ -33,7 +36,7 @@ export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-bg/70 p-4 backdrop-blur-sm"
+      className="pv-fade-in fixed inset-0 z-30 flex items-center justify-center bg-bg/75 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -41,17 +44,17 @@ export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () =>
         aria-modal="true"
         aria-labelledby="shortcuts-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm rounded-lg border border-border bg-surface p-5 shadow-xl"
+        className="pv-glass pv-edge pv-rise w-full max-w-md p-6"
       >
         <div className="mb-3 flex items-center justify-between">
-          <h2 id="shortcuts-title" className="text-sm font-semibold">
+          <h2 id="shortcuts-title" className="pv-display m-0 text-lg text-white">
             Keyboard shortcuts
           </h2>
           <button
             ref={closeRef}
             onClick={onClose}
             aria-label="Close"
-            className="rounded-md px-2 py-1 text-muted hover:bg-bg hover:text-text"
+            className="pv-icon-btn h-9 w-9"
           >
             ✕
           </button>
@@ -63,7 +66,7 @@ export function ShortcutsHelp({ open, onClose }: { open: boolean; onClose: () =>
                 {s.keys.map((k) => (
                   <kbd
                     key={k}
-                    className="rounded border border-border bg-bg px-1.5 py-0.5 font-mono text-xs text-text"
+                    className="inline-grid min-w-[28px] place-items-center rounded-lg border border-white/15 border-b-2 bg-bg px-1.5 py-0.5 text-[11px] text-accent-bright"
                   >
                     {k}
                   </kbd>

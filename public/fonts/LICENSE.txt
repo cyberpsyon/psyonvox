@@ -1,0 +1,4 @@
+Fonts in this directory are self-hosted copies of Google Fonts builds (latin subset, variable woff2).
+
+Mona Sans: Copyright 2023 The Mona Sans Project Authors (https://github.com/github/mona-sans). SIL Open Font License 1.1: https://openfontlicense.org/open-font-license-official-text/
+Martian Mono: Copyright 2021 The Martian Mono Project Authors (https://github.com/evilmartians/mono). SIL Open Font License 1.1: https://openfontlicense.org/open-font-license-official-text/

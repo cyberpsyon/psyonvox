@@ -20,9 +20,18 @@ These rules persist across all sessions. Follow them without being re-asked.
   never on the main thread.
 - Device/dtype are linked: `wasm → q8`, `webgpu → fp32` (detected via
   `navigator.gpu`), with a manual override. See `src/lib/device.ts`.
-- Playback goes through a **single persistent `<audio>` element** fed a
-  sequential blob queue (not raw Web Audio), with `playbackRate` +
+- Playback goes through **two persistent `<audio>` elements** double-buffering
+  a sequential blob queue (not raw Web Audio), with `playbackRate` +
   `preservesPitch` for speed. See `src/hooks/useTts.ts`.
+- Visuals (Voiceprint, orb, Stage ring, sound field) read a per-sentence
+  amplitude envelope (`peaks`, `src/lib/peaks.ts`) computed in the worker,
+  never a Web Audio tap, so background / lock-screen playback is unaffected.
+  Voice preview uses its own job id and a separate `<audio>`.
+- UI uses the CyberPsyon "Blueprint Glass" design system: `src/styles/glass.css`
+  (pv- prefixed, imported before `index.css` so Tailwind utilities win),
+  self-hosted Mona Sans / Martian Mono in `public/fonts`. Player is
+  `components/player/VoiceConsole.tsx`; the document map is
+  `components/navigator/Navigator.tsx` (helpers in `src/lib/navigator.ts`).
 - Sentence highlighting is exact (audio is generated per sentence). Word
   tracking is **estimated** — Kokoro emits no word timestamps, so a sentence's
   duration is allocated across words by character length (`src/lib/words.ts`).

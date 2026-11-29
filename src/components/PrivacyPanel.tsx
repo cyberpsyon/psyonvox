@@ -54,18 +54,18 @@ export function PrivacyPanel({
   };
 
   return (
-    <section className="mt-8 rounded-lg border border-border bg-surface/40">
+    <section className="pv-glass mt-8 overflow-hidden">
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between px-4 py-3 text-sm font-semibold"
+        className="flex w-full items-center justify-between px-5 py-4 text-sm font-semibold"
       >
         <span>Privacy &amp; storage</span>
         <span className="font-mono text-xs text-muted">{open ? "▾" : "▸"}</span>
       </button>
 
       {open && (
-        <div className="border-t border-border px-4 py-4 text-sm">
+        <div className="border-t border-white/5 px-5 py-5 text-sm">
           <p className="mb-3 text-muted">
             Nothing is uploaded. Documents are parsed on this device and audio is
             generated on this device. The browser keeps three things: the voice
@@ -74,7 +74,7 @@ export function PrivacyPanel({
           </p>
 
           {info && (
-            <div className="mb-4 font-mono text-xs text-muted">
+            <div className="pv-micro mb-4 text-muted">
               <div className="mb-1 flex justify-between">
                 <span>This site is using {fmtMB(info.usage)} of browser storage</span>
                 <span>{info.quota > 0 ? `${fmtMB(info.quota)} available` : ""}</span>
@@ -86,10 +86,10 @@ export function PrivacyPanel({
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={Math.round((info.usage / info.quota) * 100)}
-                  className="h-1.5 overflow-hidden rounded-full bg-bg"
+                  className="pv-rail-track"
                 >
                   <div
-                    className="h-full rounded-full bg-accent/70"
+                    className="pv-rail-fill"
                     style={{ width: `${Math.max(1, Math.min(100, (info.usage / info.quota) * 100))}%` }}
                   />
                 </div>
@@ -111,7 +111,7 @@ export function PrivacyPanel({
                     await requestPersistentStorage();
                   })
                 }
-                className="rounded-md border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:border-accent hover:text-text disabled:opacity-50"
+                className="pv-ghost pv-sm"
               >
                 Keep model cached
               </button>
@@ -121,7 +121,7 @@ export function PrivacyPanel({
               onClick={() =>
                 run("Cached voice model deleted. It will download again on the next load.", clearModelCache)
               }
-              className="rounded-md border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:border-accent hover:text-text disabled:opacity-50"
+              className="pv-ghost pv-sm"
             >
               Delete cached voice model
             </button>
@@ -136,13 +136,13 @@ export function PrivacyPanel({
                       onDataCleared();
                     });
                   }}
-                  className="rounded-md border border-red-400/60 px-3 py-1.5 text-sm text-red-400 transition-colors hover:bg-red-400/10 disabled:opacity-50"
+                  className="pv-danger pv-sm"
                 >
                   Yes, clear everything
                 </button>
                 <button
                   onClick={() => setConfirmWipe(false)}
-                  className="rounded-md border border-border px-3 py-1.5 text-sm text-muted hover:text-text"
+                  className="pv-ghost pv-sm"
                 >
                   Cancel
                 </button>
@@ -151,7 +151,7 @@ export function PrivacyPanel({
               <button
                 disabled={busy}
                 onClick={() => setConfirmWipe(true)}
-                className="rounded-md border border-border px-3 py-1.5 text-sm text-muted transition-colors hover:border-red-400/60 hover:text-red-400 disabled:opacity-50"
+                className="pv-danger pv-sm"
               >
                 Clear saved data
               </button>

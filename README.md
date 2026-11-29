@@ -20,21 +20,43 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
   ~45 MB)** engine for metered connections that the app suggests automatically
   when it detects data-saver mode. The model downloads once and is cached on the
   device.
-- **Real audiobook player.** Gapless streaming playback, 27+ voices grouped by
-  accent and gender, one-tap **speed presets (1x / 1.25x / 1.5x / 2x)** plus a
-  fine-adjust slider (0.5x to 2x, pitch-preserved), follow-along **sentence
-  highlighting** with estimated word tracking, a document progress bar with
-  sentence counter, sentence/section navigation, 10-second rewind,
-  click-any-sentence, resume + bookmarks + recent files, and Media Session
-  (lock-screen / headphone) controls.
+- **The Voice Console.** The docked player is built around the voice itself:
+  - **Voiceprint.** A dot-matrix waveform of the real audio around the
+    playhead. Heard audio is teal, upcoming audio is pale, and sentences
+    still being synthesized shimmer. Click anywhere on it to seek.
+  - **Chapter Rail.** The whole document as one bar, with each section sized
+    by its listening time. It shows what has been heard, what has already
+    been synthesized, and your bookmarks. Hover for the section and time; it
+    works with the keyboard too.
+  - **Transport.** A play button whose ring fills as the sentence plays, an
+    orb that swells with the voice, and a "now reading" line.
+  - **Speed.** Presets (1x to 2x) plus a fine slider from 0.5x to 2x; pitch
+    is preserved.
+  - Gapless playback, resume, bookmarks, recent files, and lock-screen and
+    headphone controls (Media Session).
+- **Voice Deck with preview.** All the Kokoro voices on cards, grouped by
+  accent and gender. Press play on any card to hear a short line in that voice
+  before you switch (while reading is paused).
+- **Sleep timer.** Pause after 10, 20, 30, 45 or 60 minutes, or at the end of
+  the current section.
+- **The Navigator.** The document map, rebuilt as a tool:
+  - Header with overall progress, time listened and time left, plus "Jump
+    to now" and "Next unheard".
+  - **Outline:** sections with duration and progress, which expand into
+    sentence tiles with hover previews.
+  - **Search:** find any words; results jump straight to that point in the
+    audio, and matches are marked in the text.
+  - **Bookmarks:** each one shown with its position.
+  - It is a side panel on desktop and a slide-over sheet on phones.
+- **Stage.** Full-screen listening view: the orb ringed by a radial voiceprint
+  that pulses with the voice, with the current sentence large and centred.
+- **Follow along without fighting you.** The reader follows playback. Scroll
+  away to read ahead and it stops following; a "Back to reading position" pill
+  brings you back.
 - **Keyboard shortcuts.** `Space` play/pause, `←`/`→` previous/next sentence,
-  `[`/`]` previous/next section, `R` rewind 10 s, `B` bookmark, `F` focus mode,
-  `M` document map, `?` shows the full list.
-- **Focus mode and document map.** Focus mode shows the current sentence large
-  and centered with the estimated word highlight, neighbours faded around it.
-  The document map shows every sentence as a tile (heard, current, bookmarked,
-  skipped) and jumps playback to any tile you click. A live engine orb shows
-  whether the voice model is loading, ready, generating, or speaking.
+  `[`/`]` previous/next section, `R` rewind 10 s, `B` bookmark, `F` stage,
+  `N` navigator, `/` search, `V` voice deck, `S` sleep timer, `?` shows the
+  full list.
 - **Text intelligence.** Shared pronunciation dictionary (NIST, ISO, CVE, SIEM,
   and more), user-extendable in Settings; junk-skipping (URLs, citations,
   footnotes); acronym spell-out; code/table blocks announced and skipped (or
@@ -44,7 +66,8 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
   per section zipped (the always-works chapter fallback); 64/96/128 kbps, with
   live progress and cancel.
 - **Privacy.** Everything runs locally in the browser. Nothing is uploaded, and
-  fonts are bundled so the page makes no third-party requests at all. A
+  fonts (Mona Sans and Martian Mono) are self-hosted, so the page itself makes
+  no third-party requests. A
   **Privacy & storage** panel shows how much space the site uses and lets you
   delete the cached model or wipe saved positions, bookmarks, and settings.
 
@@ -54,8 +77,8 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
    Auto) and click **Load voice model**. This is a one-time download of
    ~45-90 MB on the wasm paths or ~330 MB on WebGPU, cached on your device
    afterwards.
-2. **Open a document.** Drag and drop it anywhere on the dropzone, or click the
-   dropzone to browse. The extracted text appears in the reader below.
+2. **Open a document.** Drop it anywhere on the page, click **Open file**, or
+   paste text into the box. The extracted text appears in the reader below.
 3. **Tune it (optional).** Open **Settings** to toggle junk-skipping, acronym
    spell-out, or code-block reading, pick a reader text size, and add custom
    pronunciations (e.g. `Kubernetes → koo-ber-net-eez`). Overrides affect
@@ -63,10 +86,11 @@ Built by [CyberPsyon](https://cyberpsyon.com). **Try it live: [voice.cyberpsyon.
 4. **Hit Read aloud.** The current sentence highlights as it's spoken, with
    estimated word tracking, and the page follows along without fighting your
    own scrolling. Click any sentence to jump there.
-5. **Drive it from the player bar.** Play/pause, sentence and section skips,
-   10-second rewind, speed presets or the fine slider, and the voice picker.
-   The thin bar along the top of the player shows overall document progress.
-   Media keys and lock-screen controls work too.
+5. **Drive it from the Voice Console.** Play/pause, sentence and section skips,
+   10-second rewind, speed, the Voice Deck and the sleep timer. Click the
+   voiceprint or the Chapter Rail to seek. Open the **Navigator** (`N`) to see
+   the outline, search the text (`/`) or manage bookmarks. Media keys and
+   lock-screen controls work too.
 6. **Come back later.** Progress is saved automatically. Reopen the same file
    and a **Resume at sentence N** button picks up where you left off; bookmarks
    mark spots to jump back to. Only positions are stored, never file contents.
@@ -118,6 +142,22 @@ only to Hugging Face (model download) and jsDelivr (onnxruntime fallback).
 
 Files larger than 250 MB are refused before parsing so a single document cannot
 exhaust the tab.
+
+## Design
+
+PsyonVox uses Design System v2 "Blueprint Glass", shared with
+[cyberpsyon.com](https://www.cyberpsyon.com), CertRx and Password Validator:
+- A dark blueprint grid with teal accents and glass panels.
+- Mona Sans for text and headings; Martian Mono for small labels.
+- On desktop, a faint WebGL "sound field" behind the page moves with the voice.
+
+The logo is a page whose last line of text is a sound wave. The favicons
+(`scripts/make-icons.py`, needs Pillow) follow the family style: a dark square
+with teal corner brackets.
+
+Every animation respects `prefers-reduced-motion`. The visuals read a
+per-sentence amplitude envelope computed in the worker, so audio still plays
+through plain `<audio>` elements and background playback is unaffected.
 
 ## Privacy
 

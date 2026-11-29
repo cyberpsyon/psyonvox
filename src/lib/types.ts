@@ -8,6 +8,8 @@ export type Chunk = {
   wav: ArrayBuffer;
   /** Audio duration in seconds, derived from sample count / sampling rate. */
   duration: number;
+  /** Amplitude envelope (0..1, PEAK_RATE bins per second) for the visuals. */
+  peaks: Float32Array;
 };
 
 // ---- Main thread -> Worker ----

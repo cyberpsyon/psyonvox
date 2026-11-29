@@ -6,6 +6,8 @@ import { sectionJump, type Segment } from "../lib/segment";
 import { type Step } from "../lib/schedule";
 import type { ExportMode } from "../lib/types";
 import { requestPersistentStorage } from "../lib/store";
+import { levelAt } from "../lib/peaks";
+import { VOICES } from "../lib/voices";
 
 const AHEAD_LOW = 40;
 const AHEAD_HIGH = 120;
@@ -40,6 +42,8 @@ type Internal = {
   active: 0 | 1;
   urls: (string | undefined)[];
   durations: number[];
+  /** Per-sentence amplitude envelopes for the visuals (kept like durations). */
+  peaks: (Float32Array | undefined)[];
   count: number;
   segments: Segment[];
   /** Normalized per-segment speech text, kept for on-the-fly voice changes. */
@@ -96,6 +100,11 @@ export function useTts() {
   const [voice, setVoice] = useState(DEFAULT_VOICE);
   const [failedSentences, setFailedSentences] = useState<number[]>([]);
   const [exporting, setExporting] = useState(false);
+  const [peaks, setPeaks] = useState<(Float32Array | undefined)[]>([]);
+  // Voice preview: its own job id and its own <audio>, outside the reading queue.
+  const previewJobRef = useRef(0);
+  const previewElRef = useRef<HTMLAudioElement | null>(null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
   const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
@@ -109,6 +118,7 @@ export function useTts() {
       active: 0,
       urls: [],
       durations: [],
+      peaks: [],
       count: 0,
       segments: [],
       spoken: [],
@@ -323,12 +333,28 @@ export function useTts() {
           pump();
           break;
         case "chunk": {
+          if (previewJobRef.current && msg.jobId === previewJobRef.current) {
+            // Voice preview: play once on its own element, never queued.
+            const pel = previewElRef.current;
+            if (pel) {
+              if (pel.src) URL.revokeObjectURL(pel.src);
+              pel.src = URL.createObjectURL(new Blob([msg.chunk.wav], { type: "audio/wav" }));
+              void pel.play().catch(() => setPreviewing(null));
+            }
+            return;
+          }
           if (msg.jobId !== jobRef.current) return;
           const c: Chunk = msg.chunk;
           const url = URL.createObjectURL(new Blob([c.wav], { type: "audio/wav" }));
           st.urls[c.index] = url;
           if (st.gen) st.gen.next = c.index + 1;
           st.durations[c.index] = c.duration;
+          st.peaks[c.index] = c.peaks;
+          setPeaks((prev) => {
+            const copy = prev.slice();
+            copy[c.index] = c.peaks;
+            return copy;
+          });
           setDurations((prev) => {
             const copy = prev.slice();
             copy[c.index] = c.duration;
@@ -344,6 +370,12 @@ export function useTts() {
           setFailedSentences((prev) => [...prev, msg.index]);
           break;
         case "done":
+          if (previewJobRef.current && msg.jobId === previewJobRef.current) {
+            previewJobRef.current = 0;
+            st.gen = null;
+            pump(); // resume buffering the document after the preview line
+            return;
+          }
           if (msg.jobId !== jobRef.current) return;
           st.gen = null;
           setGenerating(false);
@@ -417,6 +449,7 @@ export function useTts() {
       st.urls.forEach((u) => u && URL.revokeObjectURL(u));
       st.urls = new Array(segments.length);
       st.durations = new Array(segments.length);
+      st.peaks = new Array(segments.length);
       st.count = segments.length;
       st.segments = segments;
       st.spoken = spoken;
@@ -428,6 +461,7 @@ export function useTts() {
       st.waitingFor = null;
       st.active = 0;
       setDurations([]);
+      setPeaks([]);
       setFailedSentences([]);
       setCurrentSentence(-1);
       setCurrentTime(0);
@@ -457,6 +491,7 @@ export function useTts() {
       st.urls.forEach((u) => u && URL.revokeObjectURL(u));
       st.urls = [];
       st.durations = [];
+      st.peaks = [];
       st.count = 0;
       st.segments = [];
       st.spoken = [];
@@ -468,6 +503,7 @@ export function useTts() {
       st.active = 0;
     }
     setDurations([]);
+      setPeaks([]);
     setFailedSentences([]);
     setIsPlaying(false);
     setBuffering(false);
@@ -572,8 +608,10 @@ export function useTts() {
       st.urls = new Array(st.count);
       st.gen = null;
       st.durations = new Array(st.count);
+      st.peaks = new Array(st.count);
       st.waitingFor = null;
       setDurations([]);
+      setPeaks([]);
       setFailedSentences([]);
       setBuffering(true);
       setGenerating(true);
@@ -597,6 +635,68 @@ export function useTts() {
   }, []);
 
   const clearError = useCallback(() => setError(null), []);
+
+  /** Live voice level (0..1) of the playing sentence, read per frame by the visuals. */
+  const getLevel = useCallback((): number => {
+    const st = iRef.current;
+    if (!st || st.playingIndex < 0) return 0;
+    const el = st.els[st.active];
+    if (el.paused) return 0;
+    return levelAt(st.peaks[st.playingIndex], el.currentTime);
+  }, []);
+
+  /** Scrub inside the current sentence (seconds from its start). */
+  const seekWithin = useCallback((seconds: number) => {
+    const st = iRef.current;
+    if (!st || st.playingIndex < 0) return;
+    const el = st.els[st.active];
+    if (!el.src) return;
+    const d = st.durations[st.playingIndex] ?? el.duration;
+    el.currentTime = Math.max(0, Math.min(Number.isFinite(d) ? d - 0.05 : seconds, seconds));
+    setCurrentTime(el.currentTime);
+  }, []);
+
+  /**
+   * Speak one short line in another voice so it can be heard before
+   * switching. Only while reading is paused or idle: it borrows the worker,
+   * then normal buffering resumes.
+   */
+  const previewVoice = useCallback(
+    (voiceId: string) => {
+      const st = iRef.current;
+      if (!st || phase !== "ready" || st.exporting) return;
+      if (!st.els[st.active].paused) return;
+      if (!previewElRef.current) {
+        const el = new Audio();
+        el.addEventListener("ended", () => setPreviewing(null));
+        el.addEventListener("error", () => setPreviewing(null));
+        previewElRef.current = el;
+      }
+      previewElRef.current.pause();
+      const name = VOICES.find((v) => v.id === voiceId)?.label ?? "this voice";
+      const jobId = ++jobRef.current;
+      previewJobRef.current = jobId;
+      st.gen = null;
+      setGenerating(false);
+      setPreviewing(voiceId);
+      send({ type: "cancel" });
+      send({
+        type: "generate",
+        jobId,
+        sentences: [`Hi, I'm ${name}. This is how I would read your document.`],
+        voice: voiceId,
+        startIndex: 0,
+        endIndex: 1,
+        have: [false],
+      });
+    },
+    [phase],
+  );
+
+  const stopPreview = useCallback(() => {
+    previewElRef.current?.pause();
+    setPreviewing(null);
+  }, []);
 
   const cancelExport = useCallback(() => {
     send({ type: "cancel" }); // bumps the worker's activeJob; the export loop bails
@@ -686,6 +786,12 @@ export function useTts() {
   }, [isPlaying]);
 
   return {
+    peaks,
+    previewing,
+    getLevel,
+    seekWithin,
+    previewVoice,
+    stopPreview,
     phase,
     error,
     notice,

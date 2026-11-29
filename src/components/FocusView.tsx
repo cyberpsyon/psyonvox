@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { Segment } from "../lib/segment";
 import { activeWordIndex, estimateWords } from "../lib/words";
+import { EngineOrb, type OrbState } from "./EngineOrb";
+import { RadialPrint } from "./player/RadialPrint";
 
 /**
- * Focus mode: lyrics-style view. The current sentence is large and centered
+ * Stage (formerly Focus mode): the orb ringed by a radial voiceprint of the
+ * real audio, then a lyrics-style view. The current sentence is large and centered
  * with an estimated word highlight; neighbours fade above and below. The
  * player dock stays visible underneath. Esc or F closes it.
  */
@@ -17,7 +20,13 @@ export function FocusView({
   includeCode,
   onClose,
   onSentenceClick,
+  peaks,
+  getLevel,
+  orbState,
 }: {
+  peaks: (Float32Array | undefined)[];
+  getLevel: () => number;
+  orbState: OrbState;
   segments: Segment[];
   durations: number[];
   currentSentence: number;
@@ -70,32 +79,29 @@ export function FocusView({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Focus mode"
-      className="pv-fade-in fixed inset-0 z-[15] flex flex-col bg-bg"
+      aria-label="Stage"
+      className="pv-stage pv-fade-in fixed inset-0 z-[15] flex flex-col"
     >
       <div className="flex items-center justify-between gap-3 px-6 py-4">
-        <span className="truncate font-mono text-xs uppercase tracking-widest text-muted">
-          {sectionTitle}
-        </span>
-        <button
-          ref={closeRef}
-          onClick={onClose}
-          className="rounded-xl border border-border bg-surface px-4 py-2 text-sm text-text hover:border-accent"
-          title="Exit focus mode ( Esc / F )"
-        >
-          Exit focus
+        <span className="pv-eyebrow min-w-0 truncate">{sectionTitle}</span>
+        <button ref={closeRef} onClick={onClose} className="pv-ghost pv-sm" title="Exit stage ( Esc / F )">
+          Exit stage
         </button>
       </div>
-      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center gap-7 overflow-hidden px-6 pb-40 text-center">
-        {neighbour(idx - 1, "text-lg leading-relaxed text-[#3E4A63] sm:text-xl")}
+      <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center gap-6 overflow-hidden px-6 pb-48 text-center">
+        <div className="relative hidden h-[220px] w-[220px] shrink-0 items-center justify-center sm:flex">
+          <RadialPrint peaks={peaks[idx]} currentTime={playing ? currentTime : 0} getLevel={getLevel} size={300} />
+          <EngineOrb state={orbState} size={120} live={orbState === "speaking"} />
+        </div>
+        {neighbour(idx - 1, "text-lg leading-relaxed text-[#56627a] sm:text-xl")}
         {seg ? (
           <p
             key={idx}
             aria-live="polite"
-            className="pv-rise text-2xl font-semibold leading-snug tracking-tight sm:text-4xl sm:leading-tight"
+            className="pv-rise pv-display text-2xl leading-snug sm:text-4xl sm:leading-tight"
           >
             {seg.kind === "table" || (seg.kind === "code" && !includeCode) ? (
-              <span className="font-mono text-base uppercase tracking-widest text-accent">
+              <span className="pv-micro text-base text-accent">
                 {seg.kind === "code" ? "Code block" : "Table"} · skipped
               </span>
             ) : words.length > 0 ? (
@@ -103,7 +109,7 @@ export function FocusView({
                 <span key={i}>
                   <span
                     className={`rounded-lg px-1 transition-colors duration-150 ${
-                      i === wi ? "bg-accent text-bg" : i < wi ? "text-text" : "text-muted"
+                      i === wi ? "bg-accent-bright text-bg shadow-[0_0_24px_rgba(37,194,160,0.6)]" : i < wi ? "text-text" : "text-muted"
                     }`}
                   >
                     {w.text}
@@ -120,7 +126,7 @@ export function FocusView({
           <p className="text-sm text-muted">Press Space or the play button to start.</p>
         )}
         {neighbour(idx + 1, "text-lg leading-relaxed text-muted sm:text-xl")}
-        {neighbour(idx + 2, "text-lg leading-relaxed text-[#2E3950] sm:text-xl")}
+        {neighbour(idx + 2, "text-lg leading-relaxed text-[#56627a] sm:text-xl")}
       </div>
     </div>
   );
